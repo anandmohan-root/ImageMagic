@@ -10,7 +10,7 @@ from PIL import Image, ImageOps
 from PySide6.QtCore import (QByteArray, QEasingCurve, QObject, QPointF, QPropertyAnimation,
                             QRectF, QSize, Qt, QThread, QTimer, QUrl, Property, Signal)
 from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication,
-                           QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap)
+                           QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QColorDialog, QComboBox,
                                QFileDialog, QFrame,
@@ -732,31 +732,38 @@ class Canvas(QWidget):
 
 
 class CollageView(Canvas):
-    """Collage preview. Drag a photo to move it inside its cell, scroll to zoom
-    it, or drag it onto another cell to swap the two. Accepts dropped JPEGs."""
+    """Collage preview. Grid layouts: drag a photo to move it inside its cell,
+    scroll to zoom it, or drag it onto another cell to swap the two.
+    Free layout: drag moves a photo, scroll resizes it, Ctrl or Shift + scroll
+    rotates it, and pressing it brings it to the front. Accepts dropped JPEGs."""
     panned = Signal(int, float, float)     # cell, dx, dy in picture pixels
-    zoomed = Signal(int, float)            # cell, wheel steps (+ = closer)
+    zoomed = Signal(int, float)            # cell, wheel steps (+ = closer / bigger)
+    turned = Signal(int, float)            # cell, wheel steps (+ = clockwise)
+    raised = Signal(int)                   # cell brought to the front
     swapped = Signal(int, int)
     files_dropped = Signal(list)
 
     def __init__(self, colors: dict):
         super().__init__(colors)
-        self.rects: list = []              # cell boxes in picture pixels
+        self.polys: list = []              # per cell, drawing order: outline in picture pixels
+        self.free = False
         self.pic_w = 1
         self._from = self._hover = None
 
-    def show_collage(self, pm: QPixmap | None, rects: list, pic_w: int):
-        self.rects, self.pic_w = rects, max(1, pic_w)
+    def show_collage(self, pm: QPixmap | None, polys: list, pic_w: int, free: bool = False):
+        self.polys, self.pic_w, self.free = polys, max(1, pic_w), free
         self.set_before(pm)
 
     def _cell(self, pos: QPointF) -> int | None:
+        """Topmost cell under pos."""
         if self.before is None:
             return None
         r = self._fit(self.before)
         k = self.pic_w / r.width()
-        x, y = (pos.x() - r.left()) * k, (pos.y() - r.top()) * k
-        return next((i for i, (x0, y0, x1, y1) in enumerate(self.rects)
-                     if x0 <= x < x1 and y0 <= y < y1), None)
+        pt = QPointF((pos.x() - r.left()) * k, (pos.y() - r.top()) * k)
+        return next((i for i in reversed(range(len(self.polys)))
+                     if QPolygonF([QPointF(*p) for p in self.polys[i]]).containsPoint(
+                         pt, Qt.OddEvenFill)), None)
 
     def paintEvent(self, e):
         super().paintEvent(e)
@@ -765,16 +772,15 @@ class CollageView(Canvas):
             return
         r = self._fit(self.before)
         k = r.width() / self.pic_w
-        x0, y0, x1, y1 = self.rects[cell]
+        poly = QPolygonF([QPointF(r.left() + x * k, r.top() + y * k) for x, y in self.polys[cell]])
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        swap = self._from is not None and cell != self._from
+        swap = not self.free and self._from is not None and cell != self._from
         p.setPen(QPen(QColor(self.c["accent"] if swap else "white"), 3 if swap else 2))
         p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(QRectF(r.left() + x0 * k, r.top() + y0 * k,
-                                 (x1 - x0) * k, (y1 - y0) * k).adjusted(1, 1, -1, -1), 6, 6)
+        p.drawPolygon(poly)
         if swap:
-            self._chip(p, "Drop to swap", QPointF(r.left() + x0 * k + 10, r.top() + y0 * k + 10),
+            self._chip(p, "Drop to swap", poly.boundingRect().topLeft() + QPointF(10, 10),
                        left=True)
 
     def _empty(self, p: QPainter):
@@ -801,12 +807,15 @@ class CollageView(Canvas):
         self._from, self._last = self._cell(e.position()), e.position()
         if self._from is not None:
             self.setCursor(Qt.ClosedHandCursor)
+            if self.free:
+                self.raised.emit(self._from)
+                self._from = self._hover = len(self.polys) - 1   # it is drawn last now
 
     def mouseMoveEvent(self, e):
         pos = e.position()
         cell = None if self.busy else self._cell(pos)
         if self._from is not None and e.buttons() & Qt.LeftButton:
-            if cell == self._from:                 # inside its own cell: move the photo
+            if self.free or cell == self._from:    # grid: only inside its own cell
                 d = pos - self._last
                 k = self.pic_w / self._fit(self.before).width()
                 self.panned.emit(self._from, d.x() * k, d.y() * k)
@@ -820,7 +829,7 @@ class CollageView(Canvas):
     def mouseReleaseEvent(self, e):
         target, start = self._cell(e.position()), self._from
         self._from = None
-        if start is not None and target is not None and target != start:
+        if not self.free and start is not None and target is not None and target != start:
             self.swapped.emit(start, target)
         self.setCursor(Qt.OpenHandCursor if target is not None else Qt.ArrowCursor)
         self.update()
@@ -831,8 +840,13 @@ class CollageView(Canvas):
 
     def wheelEvent(self, e):
         cell = None if self.busy else self._cell(e.position())
-        if cell is not None:
-            self.zoomed.emit(cell, e.angleDelta().y() / 120)
+        if cell is None:
+            return
+        steps = e.angleDelta().y() / 120
+        if self.free and e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
+            self.turned.emit(cell, steps)
+        else:
+            self.zoomed.emit(cell, steps)
 
     def _jpegs(self, mime) -> list:
         return [u.toLocalFile() for u in mime.urls()
@@ -856,8 +870,19 @@ def layout_icon(layout: str, color: str, dpr: float = 2.0) -> QPixmap:
     p.setRenderHint(QPainter.Antialiasing)
     p.setPen(Qt.NoPen)
     p.setBrush(QColor(color))
-    for l, t, r, b in collage.cells(layout):
-        p.drawRoundedRect(QRectF(l * w + 1, t * h + 1, (r - l) * w - 2, (b - t) * h - 2), 2, 2)
+    if layout == collage.FREE:                     # three tilted, overlapping photos
+        tint = QColor(color)
+        tint.setAlpha(170)                         # overlaps show darker
+        p.setBrush(tint)
+        for x, y, a in ((12, 11, -12), (27, 10, 9), (20, 18, -3)):
+            p.save()
+            p.translate(x, y)
+            p.rotate(a)
+            p.drawRoundedRect(QRectF(-8, -6, 16, 12), 2, 2)
+            p.restore()
+    else:
+        for l, t, r, b in collage.cells(layout):
+            p.drawRoundedRect(QRectF(l * w + 1, t * h + 1, (r - l) * w - 2, (b - t) * h - 2), 2, 2)
     p.end()
     return pm
 
@@ -1041,6 +1066,8 @@ class MainWindow(QWidget):
         self.collage_view.files_dropped.connect(self.add_photos)
         self.collage_view.panned.connect(self.on_cell_pan)
         self.collage_view.zoomed.connect(self.on_cell_zoom)
+        self.collage_view.turned.connect(self.on_cell_turn)
+        self.collage_view.raised.connect(self.on_cell_raise)
         self.collage_view.swapped.connect(self.on_cell_swap)
         self.views = QStackedWidget()
         self.views.addWidget(self.view)
@@ -1360,6 +1387,14 @@ class MainWindow(QWidget):
         self.layout_group.buttonClicked.connect(
             lambda b: self.set_collage(layout=b.property("value"), views=[]))
         pl.addLayout(self.layout_grid)
+        self.free_hint = QLabel("Free: drag to move a photo, scroll to resize it, Ctrl + scroll "
+                                "to rotate it. Clicking a photo brings it to the front.",
+                                objectName="hint", wordWrap=True)
+        self.free_reset = tool_button("Reset positions", "reset", a)
+        self.free_reset.clicked.connect(
+            lambda: self.set_collage(free=[], order=list(range(len(self.photos)))))
+        pl.addWidget(self.free_hint)
+        pl.addWidget(self.free_reset)
         pl.addSpacing(6)
         pl.addWidget(section("SHAPE"))
         shapes = [(n, v, None) for n, v in ASPECTS if isinstance(v, float)]
@@ -1440,13 +1475,14 @@ class MainWindow(QWidget):
         self.collage_save.setCursor(Qt.PointingHandCursor)
         self.collage_save.clicked.connect(self.save_collage)
         actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 14, 0)  # line up with the list: its 8 px margin + 6 px scroll bar
         actions.setSpacing(10)
         actions.addWidget(self.collage_close, 1)
         actions.addWidget(self.collage_save, 1)
         outer = QWidget()
         lay = QVBoxLayout(outer)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(12)
+        lay.setSpacing(18)
         lay.addWidget(area, 1)
         lay.addLayout(actions)
         self.collage_page = area
@@ -1504,6 +1540,10 @@ class MainWindow(QWidget):
                                  if self.out_card.path else "Choose a folder to save to.")
         for slider, label in self.collage_sliders.values():
             label.setText(str(slider.value()))
+        free = self.collage.layout == collage.FREE
+        self.free_hint.setVisible(free)
+        self.free_reset.setVisible(free)
+        self.collage_sliders["spacing"][0].setEnabled(not free)   # no cells to space
 
     def on_main(self, path: str):
         try:
@@ -1899,8 +1939,9 @@ class MainWindow(QWidget):
         n = len(self.photos)
         if not self.out_card.chosen:           # same rule as the main photo
             self.out_card.set_path(str(Path(self.photos[0][0]).parent))
-        if n >= collage.MIN_PHOTOS:
-            self.collage = replace(self.collage, layout=collage.LAYOUTS[n][0], order=[], views=[])
+        if n >= collage.MIN_PHOTOS:                # Free stays Free; a grid gets the new count's default
+            layout = collage.FREE if self.collage.layout == collage.FREE else collage.LAYOUTS[n][0]
+            self.collage = replace(self.collage, layout=layout, order=list(range(n)), views=[])
         self.collage_dirty = True
         self.collage_view.set_busy(False)
         self.animate_bar(100)
@@ -1913,7 +1954,8 @@ class MainWindow(QWidget):
             return
         self.photos = []
         self.collage_dirty = False
-        self.collage = replace(self.collage, captions=[], shapes=[])
+        self.collage = replace(self.collage, captions=[], shapes=[], free=[],
+                               layout=collage.LAYOUTS[2][0], order=[], views=[])
         self.fill_layouts()
         self.fill_captions()
         self.show_collage()
@@ -1922,7 +1964,8 @@ class MainWindow(QWidget):
         for b in self.layout_group.buttons():
             self.layout_group.removeButton(b)
             b.deleteLater()
-        for i, layout in enumerate(collage.LAYOUTS.get(len(self.photos), [])):
+        layouts = collage.LAYOUTS.get(len(self.photos), [])
+        for i, layout in enumerate(layouts + [collage.FREE] if layouts else []):
             chip = QPushButton(objectName="chip", checkable=True)
             chip.setCursor(Qt.PointingHandCursor)
             chip.setProperty("value", layout)
@@ -1931,6 +1974,8 @@ class MainWindow(QWidget):
             chip.setIcon(ic)
             chip.setIconSize(QSize(40, 28))
             chip.setMinimumHeight(44)
+            chip.setToolTip("Free: place, size and rotate each photo" if layout == collage.FREE
+                            else "")
             chip.setChecked(layout == self.collage.layout)
             self.layout_group.addButton(chip)
             self.layout_grid.addWidget(chip, i // 3, i % 3)
@@ -1996,25 +2041,57 @@ class MainWindow(QWidget):
     def show_collage(self):
         if len(self.photos) < collage.MIN_PHOTOS:
             self.collage_view.show_collage(None, [], 1)
+            self.collage_size = (1, 1)
             self.set_status(f"Add {collage.MIN_PHOTOS} to {collage.MAX_PHOTOS} photos.")
         else:
-            pic = collage.render([img for _, img in self.photos], self.collage, COLLAGE_PREVIEW)
-            self.collage_view.show_collage(pil_to_pixmap(pic),
-                                           collage.cell_rects(self.collage, pic.size), pic.width)
+            imgs, c = [img for _, img in self.photos], self.collage
+            pic = collage.render(imgs, c, COLLAGE_PREVIEW)
+            self.collage_size = pic.size
+            if c.layout == collage.FREE:
+                polys = [it[6] for it in collage.free_items(c, [i.size for i in imgs], pic.size)]
+            else:
+                polys = [[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                         for x0, y0, x1, y1 in collage.cell_rects(c, pic.size)]
+            self.collage_view.show_collage(pil_to_pixmap(pic), polys, pic.width,
+                                           c.layout == collage.FREE)
             w, h = collage.canvas_size(self.collage.aspect, self.collage_px)
             if self.collage_dirty:
                 self.set_status(f"Collage {w} × {h} px. Nothing is saved until you press Save.")
         self.refresh()
 
+    def set_place(self, cell: int, change):
+        """FREE layout: replace one photo's (x, y, width, angle) with change(place)."""
+        idx, n = self.collage.order[cell], len(self.photos)
+        free = collage.places(self.collage, n)
+        free[idx] = change(*free[idx])
+        self.set_collage(free=free)
+
+    def on_cell_turn(self, cell: int, steps: float):
+        self.set_place(cell, lambda x, y, w, a: (x, y, w, (a + 3 * steps + 180) % 360 - 180))
+
+    def on_cell_raise(self, cell: int):
+        order = list(self.collage.order)
+        order.append(order.pop(cell))
+        self.set_collage(order=order)
+
     def on_cell_pan(self, cell: int, dx: float, dy: float):
         idx = self.collage.order[cell]
-        x0, y0, x1, y1 = collage.frame_box(self.collage, self.collage_view.rects[cell], idx)
+        if self.collage.layout == collage.FREE:
+            x0, y0, x1, y1 = collage.photo_area(self.collage, self.collage_size)
+            self.set_place(cell, lambda x, y, w, a: (min(1.0, max(0.0, x + dx / (x1 - x0))),
+                                                     min(1.0, max(0.0, y + dy / (y1 - y0))), w, a))
+            return
+        rect = collage.cell_rects(self.collage, self.collage_size)[cell]
+        x0, y0, x1, y1 = collage.frame_box(self.collage, rect, idx)
         photo = self.photos[idx][1]
         views = list(self.collage.views)
         views[cell] = collage.pan(photo.size, (x1 - x0, y1 - y0), views[cell], dx, dy)
         self.set_collage(views=views)
 
     def on_cell_zoom(self, cell: int, steps: float):
+        if self.collage.layout == collage.FREE:
+            self.set_place(cell, lambda x, y, w, a: (x, y, min(1.5, max(0.1, w * 1.1 ** steps)), a))
+            return
         views = list(self.collage.views)
         zoom, px, py = views[cell]
         views[cell] = (min(4.0, max(1.0, zoom * 1.1 ** steps)), px, py)

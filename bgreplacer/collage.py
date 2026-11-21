@@ -3,13 +3,14 @@
 A layout is a small character grid: each letter is one cell, rows are split
 by "/". "AAB/AAC" = a big cell on the left and two small ones on the right.
 Cells are numbered in reading order of their first appearance.
+The layout FREE has no cells: each photo has its own position, size and angle.
 """
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from math import cos, lcm, pi, sin
+from math import ceil, cos, lcm, pi, radians, sin
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from .pipeline import finish
 
 MIN_PHOTOS, MAX_PHOTOS = 2, 9
+FREE = "free"
 
 # fonts that ship with Windows; nothing is bundled. Missing ones fall back below.
 FONTS = {"Segoe UI": "seguisb.ttf", "Arial Black": "ariblk.ttf", "Georgia": "georgia.ttf",
@@ -87,9 +89,10 @@ class Collage:
     text_color: str = "auto"                    # title colour, see TEXT_COLORS
     captions: list = field(default_factory=list)   # per photo (not per cell): text
     shapes: list = field(default_factory=list)     # per photo: a key of SHAPES
+    free: list = field(default_factory=list)       # per photo, FREE layout: see scatter()
 
     def __post_init__(self):
-        n = len(cells(self.layout))
+        n = len(self.order) if self.layout == FREE else len(cells(self.layout))
         self.order = self.order or list(range(n))
         self.views = self.views or [(1.0, 0.5, 0.5)] * n
 
@@ -259,11 +262,81 @@ def _title(out: Image.Image, c: Collage):
     draw.text((w / 2, y), c.title, fill=color, anchor="mm", font=f)
 
 
+def scatter(n: int) -> list[tuple[float, float, float, float]]:
+    """Starting places for the FREE layout: (centre x, centre y, width, angle°).
+    Centre and width are fractions of the photo area; photos keep their shape."""
+    cols_ = ceil(n ** 0.5)
+    rows_ = ceil(n / cols_)
+    tilt = (-6, 4, -3, 5, -5, 3)
+    return [(((i % cols_) + 0.5) / cols_, ((i // cols_) + 0.5) / rows_, 0.95 / cols_,
+             tilt[i % len(tilt)]) for i in range(n)]
+
+
+def places(c: Collage, n: int) -> list:
+    """c.free, padded with starting places for photos that have none yet."""
+    return list(c.free[:n]) + scatter(n)[len(c.free):n]
+
+
+def photo_area(c: Collage, size: tuple[int, int]) -> tuple[int, int, int, int]:
+    """The canvas inside the margin and the title band."""
+    return cell_rects(replace(c, layout="A", spacing=0, order=[0]), size)[0]
+
+
+def free_items(c: Collage, sizes: list, size: tuple[int, int]) -> list:
+    """FREE layout, in drawing order (bottom first): (photo index, centre x,
+    centre y, width, height, angle°, corner points) in canvas pixels."""
+    ax0, ay0, ax1, ay1 = photo_area(c, size)
+    aw, ah = ax1 - ax0, ay1 - ay0
+    out = []
+    for idx, (fx, fy, fw, angle) in ((i, places(c, len(sizes))[i]) for i in c.order):
+        pw, ph = sizes[idx]
+        w = max(8.0, fw * aw)
+        h = w if _shape(c, idx) != "rect" else w * ph / pw
+        if _shape(c, idx) != "rect" and _text(c, idx):
+            h += _caption_px((round(w), round(w)), c) * 2        # caption under the shape
+        cx, cy, a = ax0 + fx * aw, ay0 + fy * ah, radians(angle)
+        corners = [(cx + x * cos(a) - y * sin(a), cy + x * sin(a) + y * cos(a))
+                   for x, y in ((-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2))]
+        out.append((idx, cx, cy, w, h, angle, corners))
+    return out
+
+
+def _free_layer(photo: Image.Image, c: Collage, idx: int, w: int, h: int) -> Image.Image:
+    """One FREE photo as an RGBA layer: whole photo (or its centre square in
+    a shape), caption, transparent outside the frame."""
+    shape, text = _shape(c, idx), _text(c, idx)
+    if shape == "rect":
+        tile = photo.resize((w, h), Image.Resampling.LANCZOS)
+        if text:
+            _caption(tile, text, c)
+        layer = tile.convert("RGBA")
+        layer.putalpha(_shape_mask((w, h), shape, c.corners / 100 * 0.5 * min(w, h))
+                       or Image.new("L", (w, h), 255))
+        return layer
+    s = min(photo.size)
+    left, top = (photo.width - s) // 2, (photo.height - s) // 2
+    tile = photo.resize((w, w), Image.Resampling.LANCZOS, box=(left, top, left + s, top + s))
+    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    layer.paste(tile, (0, 0), _shape_mask((w, w), shape, 0))
+    if text:
+        draw = ImageDraw.Draw(layer)
+        px = _caption_px((w, w), c)
+        draw.text((w / 2, w + px), text, fill=(*_on_bg(c), 255), anchor="mm",
+                  font=_fitted(draw, text, c.font, px, w * 0.95))
+    return layer
+
+
 def render(photos: list[Image.Image], c: Collage, long_side: int) -> Image.Image:
     size = canvas_size(c.aspect, long_side)
     out = Image.new("RGB", size, tuple(c.bg))
     draw = ImageDraw.Draw(out)
-    for rect, idx, view in zip(cell_rects(c, size), c.order, c.views):
+    if c.layout == FREE:
+        for idx, cx, cy, w, h, angle, _ in free_items(c, [p.size for p in photos], size):
+            layer = _free_layer(photos[idx], c, idx, round(w), round(h))
+            if angle:
+                layer = layer.rotate(-angle, Image.Resampling.BICUBIC, expand=True)
+            out.paste(layer, (round(cx - layer.width / 2), round(cy - layer.height / 2)), layer)
+    for rect, idx, view in zip([] if c.layout == FREE else cell_rects(c, size), c.order, c.views):
         x0, y0, x1, y1 = frame_box(c, rect, idx)
         photo, cw, ch, shape, text = photos[idx], x1 - x0, y1 - y0, _shape(c, idx), _text(c, idx)
         tile = photo.resize((cw, ch), Image.Resampling.LANCZOS,

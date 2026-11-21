@@ -33,6 +33,7 @@ Editor tools:
 
 - **Photos:** use **Add photos**, or drop JPEGs on the preview. **Clear** removes them all.
 - **Layout:** each photo count has 3 or 4 layouts, such as equal grids or one big photo with smaller ones.
+- **Free layout** (the last layout chip): each photo shows whole, in its own proportions, scattered with a slight tilt. On the preview, drag a photo to move it anywhere, scroll to resize it, and hold Ctrl (or Shift) while scrolling to rotate it. Clicking a photo brings it to the front. **Reset positions** scatters them again. Spacing doesn't apply; the margin and a top or bottom title still keep photos clear of the edges. Free stays selected when you add photos.
 - **On the preview:** drag a photo to choose which part shows in its cell, and scroll to zoom in (up to 4×). Drag a photo onto another cell to swap the two.
 - **Shape:** 1:1, 4:5, 3:2 or 16:9. **Spacing**, **Outer margin** and **Corner rounding** are sliders. **Background** offers preset colours, or **Custom…** to pick any colour.
 - **Title:** optional text in a band at the **Top** or **Bottom**, or **Over photos** with a soft shadow. **Auto** colour picks dark or white text to suit the background, or choose Black, White or Gold.

@@ -1,6 +1,7 @@
 """Collage: layouts, geometry, rendering and the window flow."""
 import hashlib
 import os
+from dataclasses import replace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -111,7 +112,7 @@ def test_window_collage_flow(tmp_path):
     w.add_photos(paths + [paths[0]])                   # duplicates are ignored
     wait_idle(app, w)
     assert len(w.photos) == 3 and w.collage.layout == C.LAYOUTS[3][0]
-    assert len(w.layout_group.buttons()) == len(C.LAYOUTS[3])
+    assert len(w.layout_group.buttons()) == len(C.LAYOUTS[3]) + 1     # + Free
     assert w.out_card.path == str(src)                 # follows the photos' folder
     w.out_card.accept_path(str(out))
 
@@ -215,3 +216,86 @@ def test_shape_moves_with_its_photo_and_caption_goes_below():
     assert y1 < 800 and y0 + y1 < 800                                   # centred above the text
     assert out[y1:800, 400:800].min() < 60                               # dark text on white
     assert C.frame_box(C.Collage("AB", shapes=["bogus"]), (0, 0, 40, 80), 0) == (0, 0, 40, 80)
+
+
+def test_scatter_places_every_photo_inside_the_area():
+    for n in range(C.MIN_PHOTOS, C.MAX_PHOTOS + 1):
+        pts = C.scatter(n)
+        assert len(pts) == n and len(set((x, y) for x, y, _, _ in pts)) == n
+        assert all(0 < x < 1 and 0 < y < 1 and 0 < w <= 0.5 for x, y, w, _ in pts)
+
+
+def test_free_layout_keeps_photo_shape_rotates_and_stacks():
+    photos = [Image.new("RGB", (200, 100), RED), Image.new("RGB", (100, 100), BLUE)]
+    c = C.Collage(C.FREE, order=[0, 1], margin=0, bg=(255, 255, 255),
+                  free=[(0.5, 0.5, 0.5, 0), (0.5, 0.5, 0.25, 0)])
+    items = C.free_items(c, [p.size for p in photos], (800, 800))
+    (i0, _, _, w0, h0, _, _), (i1, *_) = items
+    assert (i0, i1) == (0, 1) and (w0, h0) == (400, 200)              # whole photo, 2:1
+    out = np.asarray(C.render(photos, c, 800))
+    assert tuple(out[400, 400]) == BLUE                               # drawn last: on top
+    assert tuple(out[400, 250]) == RED and tuple(out[100, 400]) == (255, 255, 255)
+    raised = np.asarray(C.render(photos, replace(c, order=[1, 0]), 800))
+    assert tuple(raised[400, 400]) == RED                             # red brought to front
+    turned = replace(c, free=[(0.5, 0.5, 0.5, 90), (0.1, 0.1, 0.05, 0)])
+    out = np.asarray(C.render(photos, turned, 800))
+    assert tuple(out[250, 400]) == RED and tuple(out[400, 250]) == (255, 255, 255)
+    corners = C.free_items(turned, [p.size for p in photos], (800, 800))[0][6]
+    assert abs(corners[0][0] - 500) < 1e-6 and abs(corners[0][1] - 200) < 1e-6
+
+
+def test_free_layout_with_shape_and_caption():
+    photos = [Image.new("RGB", (200, 100), RED), Image.new("RGB", (100, 100), BLUE)]
+    c = C.Collage(C.FREE, order=[0, 1], margin=0, bg=(255, 255, 255), shapes=["circle"],
+                  captions=["Hi"], free=[(0.5, 0.5, 0.5, 0), (0.05, 0.05, 0.05, 0)])
+    (_, cx, cy, w, h, _, _), _ = C.free_items(c, [p.size for p in photos], (800, 800))
+    assert w == 400 and h > 400                                       # square + caption strip
+    out = np.asarray(C.render(photos, c, 800))
+    top = round(cy - h / 2)
+    assert tuple(out[top + 3, 400 - 190]) == (255, 255, 255)          # outside the circle
+    assert tuple(out[top + 200, 400]) == RED
+    assert out[top + 400:top + round(h), 300:500].min() < 60          # dark caption below
+
+
+def test_window_free_layout(tmp_path):
+    from PySide6.QtWidgets import QApplication
+    from bgreplacer.app import MainWindow
+    from tests.test_ui_smoke import wait_idle
+
+    paths = []
+    for i, colour in enumerate((RED, BLUE, GREEN)):
+        p = tmp_path / f"p{i}.jpg"
+        Image.new("RGB", (300, 200), colour).save(p)
+        paths.append(str(p))
+    app = QApplication.instance() or QApplication([])
+    w = MainWindow()
+    w.show()
+    w.enter_collage()
+    w.add_photos(paths)
+    wait_idle(app, w)
+    free_chip = w.layout_group.buttons()[-1]
+    assert free_chip.property("value") == C.FREE
+    free_chip.click()
+    app.processEvents()
+    w.show_collage()
+    assert w.collage.layout == C.FREE and w.collage_view.free and w.free_reset.isVisibleTo(w)
+    assert not w.collage_sliders["spacing"][0].isEnabled()
+    start = C.places(w.collage, 3)
+    w.on_cell_raise(0)                                 # photo 0 to the front
+    assert w.collage.order == [1, 2, 0]
+    w.on_cell_pan(2, 50, 0)
+    w.on_cell_zoom(2, 2)
+    w.on_cell_turn(2, 5)
+    x, y, size, angle = w.collage.free[0]
+    assert x > start[0][0] and y == start[0][1] and size > start[0][2]
+    assert abs(angle - (start[0][3] + 15)) < 1e-9
+    extra = tmp_path / "p3.jpg"
+    Image.new("RGB", (200, 300), (200, 200, 0)).save(extra)
+    w.add_photos([str(extra)])
+    wait_idle(app, w)
+    assert w.collage.layout == C.FREE and w.collage.order == [0, 1, 2, 3]
+    assert w.collage.free[0] == (x, y, size, angle)                  # earlier places kept
+    w.free_reset.click()
+    assert w.collage.free == [] and C.places(w.collage, 4) == C.scatter(4)
+    w.collage_dirty = False
+    w.close()
