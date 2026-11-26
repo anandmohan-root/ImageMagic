@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import sys
 from dataclasses import replace
+from math import hypot
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageOps
 from PySide6.QtCore import (QByteArray, QEasingCurve, QObject, QPointF, QPropertyAnimation,
                             QRectF, QSize, Qt, QThread, QTimer, QUrl, Property, Signal)
 from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication,
-                           QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF)
+                           QIcon, QKeySequence, QShortcut, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QColorDialog, QComboBox,
                                QFileDialog, QFrame,
@@ -378,11 +380,13 @@ class Canvas(QWidget):
     view  - photo, or before/after compare with a draggable divider
     move  - edited result; drag moves the subject, wheel resizes it
     crop  - an image with a crop rectangle (drag corners, edges or inside)
+    brush - an image you paint on; a circle shows the brush
     """
     dropped = Signal(str)
     moved = Signal(float, float)       # drag delta as a fraction of the shown image
     wheeled = Signal(float)            # wheel steps (+ = bigger)
     crop_changed = Signal(tuple)       # (l, t, r, b) fractions of the shown image
+    painted = Signal(float, float, bool)   # brush point as fractions; True = new stroke
     HANDLE = 14
 
     def __init__(self, colors: dict):
@@ -401,6 +405,8 @@ class Canvas(QWidget):
         self._angle = 0
         self._grab = None                # active crop handle
         self._last = QPointF()
+        self.brush_r = 10.0              # brush radius in pixels of the shown image
+        self._mouse: QPointF | None = None
         self.spin = QTimer(self, interval=16, timeout=self._tick)
         self.anim = QPropertyAnimation(self, b"split", self)
         self.setAcceptDrops(True)
@@ -514,6 +520,12 @@ class Canvas(QWidget):
             self._chip(p, "Original", r.topLeft() + QPointF(12, 12), left=True)
         elif self.mode == "crop":
             self._crop_overlay(p, r)
+        elif self.mode == "brush" and self._mouse is not None and not self.busy:
+            k = self.brush_r * r.width() / max(1, pm.width())
+            p.setBrush(Qt.NoBrush)
+            for color, width in ((QColor(0, 0, 0, 140), 3), (QColor("white"), 1.5)):
+                p.setPen(QPen(color, width))
+                p.drawEllipse(self._mouse, k, k)
         if self.busy:
             self._busy(p, r)
 
@@ -650,10 +662,27 @@ class Canvas(QWidget):
             self.setCursor(Qt.ClosedHandCursor)
         elif self.mode == "crop":
             self._grab, self._last, self._start = self._hit(pos), pos, self._crop_px()
+        elif self.mode == "brush" and not self.peek:
+            self._paint(pos, True)
+
+    def _paint(self, pos: QPointF, new: bool):
+        r = self._fit(self.image)
+        self.painted.emit((pos.x() - r.left()) / r.width(), (pos.y() - r.top()) / r.height(), new)
+
+    def leaveEvent(self, e):
+        self._mouse = None
+        self.update()
 
     def mouseMoveEvent(self, e):
         pos = e.position()
         if self.busy:
+            return
+        if self.mode == "brush":
+            self._mouse = pos
+            self.setCursor(Qt.CrossCursor)
+            if e.buttons() & Qt.LeftButton and not self.peek:
+                self._paint(pos, False)
+            self.update()
             return
         if not e.buttons() & Qt.LeftButton:
             if self.mode == "crop":
@@ -937,7 +966,7 @@ TITLE_COLORS = [("Auto", "auto"), ("Black", "black"), ("White", "white"), ("Gold
 
 # ------------------------------------------------------------------ window
 
-TOOLS = [("adjust", "Adjust"), ("colors", "Colors"), ("blend", "Blend"), ("blur", "Blur"),
+TOOLS = [("adjust", "Adjust"), ("brush", "Brush"), ("colors", "Colors"), ("blend", "Blend"), ("blur", "Blur"),
          ("looks", "Looks"), ("crop", "Crop")]
 # effect sliders per tab: (Edit field, label, min, max)
 FX = {
@@ -1007,6 +1036,7 @@ class MainWindow(QWidget):
         self.tool = "adjust"
         self.tone_target = "subj"         # which layer the Colors sliders change
         self.crop_target = "out"          # Crop tab: "out" = result, "src" = main photo
+        self.brush_mode = "erase"         # Brush tab: "erase" or "restore"
         self.aspect = None
         self.editing = False
         self.render_timer = QTimer(self, singleShot=True, interval=0, timeout=self.render_now)
@@ -1064,6 +1094,7 @@ class MainWindow(QWidget):
         self.view.moved.connect(self.on_moved)
         self.view.wheeled.connect(self.on_wheel)
         self.view.crop_changed.connect(self.on_crop)
+        self.view.painted.connect(self.on_painted)
         self.collage_view = CollageView(c)
         self.collage_view.files_dropped.connect(self.add_photos)
         self.collage_view.panned.connect(self.on_cell_pan)
@@ -1332,13 +1363,49 @@ class MainWindow(QWidget):
         self.crop_pages.addWidget(src)
         kl.addWidget(self.crop_pages, 1)
 
+        # brush: hand fixes to the cut-out
+        brush = QWidget()
+        bl = QVBoxLayout(brush)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(8)
+        bl.addWidget(section("FIX THE CUT-OUT"))
+        modes = QHBoxLayout()
+        modes.setSpacing(8)
+        self.brush_group = QButtonGroup(self)
+        for key, text in (("erase", "Erase"), ("restore", "Restore")):
+            chip = QPushButton(text, objectName="chip", checkable=True)
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setProperty("mode", key)
+            chip.setChecked(key == "erase")
+            self.brush_group.addButton(chip)
+            modes.addWidget(chip)
+        self.brush_group.buttonClicked.connect(
+            lambda b: setattr(self, "brush_mode", b.property("mode")))
+        bl.addLayout(modes)
+        bl.addSpacing(6)
+        self.brush_size, self.brush_size_val = self._slider(bl, "BRUSH SIZE", 1, 100, 30,
+                                                            self.on_brush_size)
+        bl.addWidget(QLabel("Paint on the photo. Red parts are left out of the cut-out. Erase "
+                            "removes, Restore brings parts of the photo back. Ctrl+Z undoes "
+                            "the last stroke.", objectName="hint", wordWrap=True))
+        fix = QHBoxLayout()
+        self.undo_btn = tool_button("Undo", "rot_left", a)
+        self.undo_btn.clicked.connect(self.undo_stroke)
+        self.clear_strokes_btn = tool_button("Clear all", "reset", a)
+        self.clear_strokes_btn.clicked.connect(lambda: self.set_edit(strokes=()))
+        fix.addWidget(self.undo_btn)
+        fix.addWidget(self.clear_strokes_btn)
+        bl.addLayout(fix)
+        bl.addStretch()
+        QShortcut(QKeySequence.Undo, self, activated=self.undo_stroke)
+
         self.tool_pages = QStackedWidget()
         colors_area = QScrollArea()                 # taller than the panel on small windows
         colors_area.setWidget(colors)
         colors_area.setWidgetResizable(True)
         colors_area.setFrameShape(QFrame.NoFrame)
         colors_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        for w in (adjust, colors_area, *fx_pages, crop):
+        for w in (adjust, brush, colors_area, *fx_pages, crop):
             self.tool_pages.addWidget(w)
 
         self.compare_btn = tool_button("Hold to see original", "eye", a)
@@ -1556,6 +1623,9 @@ class MainWindow(QWidget):
         self.run_btn.setText("  " + self.action_name())
         self.edit_page.setEnabled(not busy)
         self.tilt_val.setText(f"{self.edit.tilt:+.1f}°".replace("+0.0", "0.0"))
+        self.brush_size_val.setText(str(self.brush_size.value()))
+        self.undo_btn.setEnabled(bool(self.edit.strokes))
+        self.clear_strokes_btn.setEnabled(bool(self.edit.strokes))
         self.size_val.setText(f"{round(self.edit.scale * 100)}%")
         for slider, label in self.tone_sliders:
             label.setText(f"{slider.value():+d}" if slider.value() else "0")
@@ -1755,7 +1825,15 @@ class MainWindow(QWidget):
         if self.pv is None:
             return
         e = self.edit
-        if self.tool not in ("src", "out"):
+        if self.tool == "brush":                   # photo, with what is left out tinted red
+            img, a = self.pv.photo(e, "main")
+            arr = np.asarray(img, np.float32)
+            k = a[..., None]
+            out = arr * k + (arr * 0.35 + np.array([210, 40, 40], np.float32) * 0.3) * (1.0 - k)
+            self.view.brush_r = self.brush_radius() * max(self.pv.main.size)
+            self.view.set_image(pil_to_pixmap(Image.fromarray((out + 0.5).astype(np.uint8))),
+                                "brush")
+        elif self.tool not in ("src", "out"):
             self.view.set_image(pil_to_pixmap(self.pv.render(e)), "move")
         elif self.tool == "out":
             self.view.set_crop(e.out_crop, self.aspect_value())
@@ -1790,6 +1868,35 @@ class MainWindow(QWidget):
         l, t, r, b = self.edit.out_crop
         ox, oy = self.edit.offset
         self.set_edit(offset=(ox + fx * (r - l), oy + fy * (b - t)))
+
+    def brush_radius(self) -> float:
+        """Brush radius as a fraction of the photo's longer side."""
+        return 0.002 + self.brush_size.value() / 100 * 0.08
+
+    def on_brush_size(self, _):
+        if self.pv is not None:
+            self.view.brush_r = self.brush_radius() * max(self.pv.main.size)
+            self.view.update()
+        self.refresh()
+
+    def on_painted(self, fx: float, fy: float, new: bool):
+        x, y = self.edit.source_point(fx, fy)
+        strokes = list(self.edit.strokes)
+        if new:
+            strokes.append((self.brush_mode, self.brush_radius(), ((x, y),)))
+        elif strokes:
+            mode, r, pts = strokes[-1]
+            px, py = pts[-1]
+            if hypot(x - px, y - py) < r * 0.3:    # skip points too close to add anything
+                return
+            strokes[-1] = (mode, r, pts + ((x, y),))
+        else:
+            return
+        self.set_edit(strokes=tuple(strokes))
+
+    def undo_stroke(self):
+        if self.editing and self.edit.strokes and not self.busy():
+            self.set_edit(strokes=self.edit.strokes[:-1])
 
     def on_crop(self, rect: tuple):
         self.set_edit(**{("src_crop" if self.tool == "src" else "out_crop"): tuple(rect)})

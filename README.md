@@ -9,6 +9,7 @@ ImageMagic is an offline Windows photo editor (the project folder and code are s
 Editor tools:
 
 - **Adjust:** rotate the photo left or right in 90° steps, tilt the subject ±45°, set the subject's size (10–400%, or scroll the mouse wheel), and drag the subject to move it. **Center** puts the subject in the middle, and **Reset all** undoes every change.
+- **Brush:** fix the cut-out by hand. The preview shows the photo with the parts left out of the cut-out dimmed and tinted red. Choose **Erase** to remove parts (for example a piece of the old background the model kept) or **Restore** to bring parts of the photo back (for example an ear the model missed), set **Brush size**, and paint. The brush has a soft edge. **Undo** (or Ctrl+Z) removes the last stroke and **Clear all** removes every stroke. Strokes stay on the right part of the photo when you rotate or crop it, and every other tool, the saved picture and the PNG use the fixed cut-out. Restored parts use the photo's own colours.
 - **Colors:** **Background** chooses what is behind the subject: **Photo** (or **New image**, if you picked one), a plain **Colour**, or a top-to-bottom **Gradient** of two colours. Click a colour button to pick its colour. Saving with a colour or gradient uses the `_bg-replaced` name.
 - **Colors** also has brightness, contrast and saturation (−100 to +100), set separately for the **Subject** and the **Background**, whether new or the photo's own. Use them to match the person's lighting to the scene.
 - **Blend:** controls how the subject merges with the background.

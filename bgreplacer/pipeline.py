@@ -299,6 +299,10 @@ class Edit:
     match     pull the subject's lighting towards the background's, 0..100
     look      colour grade for the whole picture (see LOOKS)
     vignette / grain   0..100, applied to the whole picture
+    strokes   hand fixes to the cut-out, in order: (mode, radius, points) with
+              mode "erase" or "restore", radius a fraction of the photo's
+              longer side, points (x, y) fractions of the photo as loaded
+              (before rotation and crop), so they survive both
     fill      background: "none" (the photo's own or the chosen image),
               "color" (fill_colors[0]) or "gradient" (fill_colors[0] at the
               top to fill_colors[1] at the bottom)
@@ -330,6 +334,16 @@ class Edit:
     grain: int = 0
     fill: str = "none"
     fill_colors: tuple = ((255, 255, 255), (176, 190, 212))
+    strokes: tuple = ()
+
+    def source_point(self, x: float, y: float) -> tuple[float, float]:
+        """A point on the turned and cropped photo, as fractions, back to
+        fractions of the photo as loaded (where strokes are stored)."""
+        l, t, r, b = self.src_crop
+        x, y = l + x * (r - l), t + y * (b - t)
+        for _ in range(self.rot90 % 4):             # undo one clockwise turn each
+            x, y = y, 1.0 - x
+        return x, y
 
     def rotated(self, k: int) -> "Edit":
         """Turn the photo k quarter turns (positive = clockwise), keeping
@@ -689,6 +703,40 @@ def clean_plate(img: Image.Image, alpha: np.ndarray) -> Image.Image:
                                            1.0 - mf, mf))
 
 
+def apply_strokes(alpha: np.ndarray, strokes: tuple) -> tuple[np.ndarray, np.ndarray | None]:
+    """The alpha after the hand-painted strokes, and how much each pixel was
+    restored (None if nothing was). Each stroke is a soft round brush."""
+    h, w = alpha.shape
+    a = alpha.copy()
+    restored = None
+    for mode, radius, points in strokes:
+        r = max(1.0, radius * max(w, h))
+        pts = [(x * w, y * h) for x, y in points]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        pad = int(2 * r) + 2                       # the soft edge reaches past the radius
+        x0, y0 = max(0, int(min(xs)) - pad), max(0, int(min(ys)) - pad)
+        x1, y1 = min(w, int(max(xs)) + pad + 1), min(h, int(max(ys)) + pad + 1)
+        if x0 >= x1 or y0 >= y1:
+            continue
+        m = np.zeros((y1 - y0, x1 - x0), np.float32)
+        ip = [(round(px - x0), round(py - y0)) for px, py in pts]
+        core = max(1, round(r * 0.8))              # solid core, soft rim from the blur
+        for p0, p1 in zip(ip, ip[1:] or ip):
+            cv2.line(m, p0, p1, 1.0, 2 * core, cv2.LINE_AA)
+            cv2.circle(m, p1, core, 1.0, -1, cv2.LINE_AA)
+        m = cv2.GaussianBlur(m, (0, 0), max(0.5, r * 0.25))
+        np.clip(m * 1.1, 0.0, 1.0, out=m)          # blur dims the core a little: keep it solid
+        view = a[y0:y1, x0:x1]
+        if mode == "erase":
+            view *= 1.0 - m
+        else:
+            np.maximum(view, m, out=view)
+            if restored is None:
+                restored = np.zeros_like(a)
+            np.maximum(restored[y0:y1, x0:x1], m, out=restored[y0:y1, x0:x1])
+    return a, restored
+
+
 def _pivot(alpha: np.ndarray) -> tuple[float, float]:
     """Centre of the subject's bounding box, as fractions of width / height."""
     h, w = alpha.shape
@@ -719,6 +767,7 @@ class Prepared:
     depth: np.ndarray | None = None
     depth_focus: float = 1.0
     _cache: dict = field(default_factory=dict, repr=False)
+    _strokes: tuple = field(default=((), None), repr=False)   # (strokes, (alpha, fg)) last used
 
     @property
     def suffix(self) -> str:
@@ -786,11 +835,27 @@ class Prepared:
         d = cv2.resize(d[t:b, l:r], size, interpolation=cv2.INTER_LINEAR)
         return np.clip(np.abs(d - f) / span, 0.0, 1.0)
 
+    def _painted(self, strokes: tuple) -> tuple[np.ndarray, Image.Image | None]:
+        """Alpha and edge-cleaned colours after the hand strokes; cached for the
+        last strokes. Restored areas take their colour from the photo itself."""
+        if not strokes:
+            return self.alpha, self.fg
+        if self._strokes[0] != strokes:
+            a, restored = apply_strokes(self.alpha, strokes)
+            fg = self.fg
+            if restored is not None and fg is not None:
+                k = restored[..., None]
+                fg = Image.fromarray((np.asarray(fg) * (1.0 - k) + np.asarray(self.main) * k
+                                      + 0.5).astype(np.uint8))
+            self._strokes = (strokes, (a, fg))
+        return self._strokes[1]
+
     def photo(self, edit: Edit, layer: str = "main") -> tuple[Image.Image, np.ndarray]:
-        """A photo layer and the alpha after rotation and source crop.
-        layer: "main" (original), "fg" (edge-cleaned) or "plate" (own background)."""
-        img = {"fg": self.fg, "plate": self.bg if self.keep_bg else None}.get(layer) or self.main
-        a = self.alpha
+        """A photo layer and the alpha (with hand strokes) after rotation and
+        source crop. layer: "main" (original), "fg" (edge-cleaned) or "plate"
+        (own background)."""
+        a, fg = self._painted(edit.strokes)
+        img = {"fg": fg, "plate": self.bg if self.keep_bg else None}.get(layer) or self.main
         k = edit.rot90 % 4
         if k:
             img = img.transpose([None, Image.Transpose.ROTATE_270,
