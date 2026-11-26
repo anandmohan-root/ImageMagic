@@ -388,6 +388,7 @@ class Canvas(QWidget):
     wheeled = Signal(float)            # wheel steps (+ = bigger)
     crop_changed = Signal(tuple)       # (l, t, r, b) fractions of the shown image
     painted = Signal(float, float, bool)   # brush point as fractions; True = new stroke
+    paint_done = Signal()                  # the left button was let go in brush mode
     HANDLE = 14
 
     def __init__(self, colors: dict):
@@ -762,6 +763,8 @@ class Canvas(QWidget):
             self.setCursor(Qt.OpenHandCursor)
         elif self.mode == "brush":
             self.setCursor(Qt.CrossCursor)
+            if e.button() == Qt.LeftButton:
+                self.paint_done.emit()
 
     def wheelEvent(self, e):
         if self.mode == "move" and not self.busy:
@@ -1025,7 +1028,7 @@ TITLE_COLORS = [("Auto", "auto"), ("Black", "black"), ("White", "white"), ("Gold
 
 # ------------------------------------------------------------------ window
 
-TOOLS = [("adjust", "Adjust"), ("brush", "Outline"), ("colors", "Colours"), ("blend", "Edges"),
+TOOLS = [("adjust", "Adjust"), ("brush", "Brush"), ("colors", "Colours"), ("blend", "Edges"),
          ("blur", "Blur"), ("looks", "Style"), ("crop", "Crop")]
 # effect sliders per tab: (Edit field, label, min, max)
 # Each tab shows its first FX_MAIN[tab] sliders; the rest sit under "More options".
@@ -1095,6 +1098,8 @@ class MainWindow(QWidget):
         self.segmenter = None             # loaded on first use, then kept
         self.fine_model = None            # matting model for fine hair, loaded on first use
         self.depth_model = None           # loaded on first use
+        self.inpainter = None             # object removal model, loaded on first use
+        self.pending = None               # (radius, points) of a removal being painted
         self.models_dir = None            # None = the app's own models folder
         self.cache = (None, None)         # (inputs key, Prepared) - skip re-cutting
         self.thread = None
@@ -1164,6 +1169,7 @@ class MainWindow(QWidget):
         self.view.wheeled.connect(self.on_wheel)
         self.view.crop_changed.connect(self.on_crop)
         self.view.painted.connect(self.on_painted)
+        self.view.paint_done.connect(self.on_paint_done)
         self.collage_view = CollageView(c)
         self.collage_view.files_dropped.connect(self.add_photos)
         self.collage_view.panned.connect(self.on_cell_pan)
@@ -1455,11 +1461,12 @@ class MainWindow(QWidget):
         bl = QVBoxLayout(brush)
         bl.setContentsMargins(0, 0, 8, 0)
         bl.setSpacing(8)
-        bl.addWidget(section("FIX THE OUTLINE OF THE PERSON"))
-        modes = QHBoxLayout()
+        bl.addWidget(section("WHAT THE BRUSH DOES"))
+        modes = QVBoxLayout()
         modes.setSpacing(8)
         self.brush_group = QButtonGroup(self)
-        for key, text in (("erase", "Erase"), ("restore", "Restore")):
+        for key, text in (("erase", "Erase from person"), ("restore", "Restore to person"),
+                          ("remove", "Remove object")):
             chip = QPushButton(text, objectName="chip", checkable=True)
             chip.setCursor(Qt.PointingHandCursor)
             chip.setProperty("mode", key)
@@ -1472,9 +1479,13 @@ class MainWindow(QWidget):
         bl.addSpacing(6)
         self.brush_size, self.brush_size_val = self._slider(bl, "BRUSH SIZE", 1, 100, 30,
                                                             self.on_brush_size)
-        bl.addWidget(QLabel("Red parts are not part of the person. Paint with Erase to take "
-                            "away a part, or with Restore to bring a part back. Ctrl+Z undoes "
-                            "the last stroke.", objectName="hint", wordWrap=True))
+        bl.addWidget(QLabel("Red parts are not part of the person. Erase from person takes "
+                            "a part away; Restore to person brings a part back.",
+                            objectName="hint", wordWrap=True))
+        bl.addWidget(QLabel("Remove object: paint over something you don't want, such as a "
+                            "bin or a stranger. When you let go, it is filled in with matching "
+                            "scenery. Ctrl+Z undoes the last stroke.",
+                            objectName="hint", wordWrap=True))
         bl.addWidget(QLabel("To fix small parts like hair, scroll on the photo to zoom in, and "
                             "drag with the right mouse button to move around.",
                             objectName="hint", wordWrap=True))
@@ -1825,7 +1836,7 @@ class MainWindow(QWidget):
                 "Segmenting": "Finding the person…", "Refining": "Cleaning the edges…",
                 "Preparing": "Opening editor…", "Filling": "Filling in the background…", "Estimating": "Measuring distances…",
                 "Tracing": "Tracing fine hair…", "Rendering": "Making the full-size picture…",
-                "Saving": "Saving…"}
+                "Saving": "Saving…", "Removing": "Removing the object…"}
 
     def run_job(self, fn, on_done, busy_text: str):
         self.reveal.hide()
@@ -1882,6 +1893,11 @@ class MainWindow(QWidget):
             prep = pipeline.prepare(main, bg, self.segmenter, progress,
                                     self.depth_model if depth_path else None,
                                     self.fine_model if fine_path else None)
+            lama = pipeline.Inpainter.find(self.models_dir)
+            if lama and self.inpainter is None:
+                progress(97, "Loading model (object removal)…")
+                self.inpainter = pipeline.Inpainter(lama)
+            prep.inpainter = self.inpainter if lama else None
             self.cache = (key, prep)
             return prep
 
@@ -1893,6 +1909,13 @@ class MainWindow(QWidget):
         for key in ("depth", "focus_dist"):
             self.blend_sliders[key][0].setEnabled(prep.depth is not None)
         self.fill_group.buttons()[0].setText("Photo" if prep.keep_bg else "New image")
+        remove = self.brush_group.buttons()[2]
+        remove.setEnabled(prep.inpainter is not None)
+        remove.setToolTip("" if prep.inpainter else "Needs the object removal model "
+                          "(lama_fp32.onnx in the models folder).")
+        if prep.inpainter is None and self.brush_mode == "remove":
+            self.brush_group.buttons()[0].click()
+        self.pending = None
         self.editing = True
         self.edit = pipeline.Edit()
         self.aspect = None
@@ -1947,6 +1970,12 @@ class MainWindow(QWidget):
             arr = np.asarray(img, np.float32)
             k = a[..., None]
             out = arr * k + (arr * 0.35 + np.array([210, 40, 40], np.float32) * 0.3) * (1.0 - k)
+            if self.pending:                       # a removal being painted: blue
+                r, pts = self.pending
+                m = pipeline.apply_strokes(np.zeros(self.pv.alpha.shape, np.float32),
+                                           (("restore", r, tuple(pts)),))[0]
+                m = self.pv.orient(e, m)[..., None] * 0.6
+                out = out * (1.0 - m) + np.array([40, 110, 255], np.float32) * m
             self.view.brush_r = self.brush_radius() * max(self.pv.main.size)
             self.view.set_image(pil_to_pixmap(Image.fromarray((out + 0.5).astype(np.uint8))),
                                 "brush")
@@ -1998,6 +2027,18 @@ class MainWindow(QWidget):
 
     def on_painted(self, fx: float, fy: float, new: bool):
         x, y = self.edit.source_point(fx, fy)
+        if self.brush_mode == "remove":            # shown now, filled in when you let go
+            if new:
+                self.pending = (self.brush_radius(), [(x, y)])
+            elif self.pending:
+                r, pts = self.pending
+                if hypot(x - pts[-1][0], y - pts[-1][1]) < r * 0.3:
+                    return
+                pts.append((x, y))
+            else:
+                return
+            self.render_now()
+            return
         strokes = list(self.edit.strokes)
         if new:
             strokes.append((self.brush_mode, self.brush_radius(), ((x, y),)))
@@ -2010,6 +2051,28 @@ class MainWindow(QWidget):
         else:
             return
         self.set_edit(strokes=tuple(strokes))
+
+    def on_paint_done(self):
+        """A removal stroke is finished: fill it in on a background thread."""
+        if not self.pending or self.busy():
+            return
+        r, pts = self.pending
+        self.pending = None
+        strokes = self.edit.strokes + (("remove", r, tuple(pts)),)
+        pv = self.pv
+        self.render_timer.stop()
+
+        def job(progress):
+            progress(30, "Removing")
+            pv.removed(tuple(s for s in strokes if s[0] == "remove"))   # fills the cache
+            return strokes
+
+        self.run_job(job, self.on_removed, "Removing…")
+
+    def on_removed(self, strokes: tuple):
+        self.view.set_busy(False)
+        self.animate_bar(100)
+        self.set_edit(strokes=strokes)
 
     def undo_stroke(self):
         if self.editing and self.edit.strokes and not self.busy():

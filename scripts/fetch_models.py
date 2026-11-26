@@ -9,6 +9,8 @@ app works fully offline.
 Licences: BiRefNet (general and matting) - MIT (github.com/ZhengPeng7/BiRefNet)
           ISNet / DIS - Apache-2.0 (github.com/xuebinqin/DIS)
           Depth Anything V2 Small - Apache-2.0 (github.com/DepthAnything/Depth-Anything-V2)
+          LaMa (big-lama, ONNX export) - Apache-2.0 (github.com/advimman/lama,
+          huggingface.co/Carve/LaMa-ONNX)
 """
 import hashlib
 import sys
@@ -26,6 +28,9 @@ MODELS = {
     # optional: depth-aware blur (Depth Anything V2 Small, Apache-2.0)
     "depth-anything-v2-small.onnx":
         "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx",
+    # optional: remove objects (LaMa inpainting, Apache-2.0)
+    "lama_fp32.onnx":
+        "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
 }
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / "models"

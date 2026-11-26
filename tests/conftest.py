@@ -30,6 +30,23 @@ def tiny_model(tmp_path):
     depth = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
     depth.ir_version = 8
     onnx.save(depth, d / "depth-test.onnx")
+
+    # stand-in object removal model (LaMa's inputs and outputs): fills the mask with grey
+    img = helper.make_tensor_value_info("image", TensorProto.FLOAT, [1, 3, 512, 512])
+    msk = helper.make_tensor_value_info("mask", TensorProto.FLOAT, [1, 1, 512, 512])
+    out = helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 3, 512, 512])
+    consts = [helper.make_tensor("one", TensorProto.FLOAT, [], [1.0]),
+              helper.make_tensor("grey", TensorProto.FLOAT, [], [0.5]),
+              helper.make_tensor("scale", TensorProto.FLOAT, [], [255.0])]
+    nodes = [helper.make_node("Sub", ["one", "mask"], ["keep"]),
+             helper.make_node("Mul", ["image", "keep"], ["kept"]),
+             helper.make_node("Mul", ["mask", "grey"], ["filled"]),
+             helper.make_node("Add", ["kept", "filled"], ["mixed"]),
+             helper.make_node("Mul", ["mixed", "scale"], ["output"])]
+    graph = helper.make_graph(nodes, "tiny-lama", [img, msk], [out], initializer=consts)
+    lama = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    lama.ir_version = 8
+    onnx.save(lama, d / "lama-test.onnx")
     return d
 
 

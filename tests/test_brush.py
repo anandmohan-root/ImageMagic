@@ -135,3 +135,72 @@ def test_brush_view_zooms_around_the_mouse_and_moves():
     v.zoom_at(mouse, -3)
     assert v.zoom == 1.0
     app.processEvents()
+
+
+def test_inpainter_fills_only_the_mask(tiny_model):
+    inp = P.Inpainter(P.Inpainter.find(tiny_model))
+    img = np.full((300, 400, 3), 200, np.uint8)
+    img[100:140, 200:220] = (10, 10, 10)                   # a dark "object"
+    mask = np.zeros((300, 400), np.float32)
+    mask[95:145, 195:225] = 1.0
+    out = inp(img, mask)
+    assert out.shape == img.shape and out is not img
+    assert abs(int(out[120, 210, 0]) - 128) <= 2           # filled (the stand-in fills grey)
+    assert tuple(out[10, 10]) == (200, 200, 200)            # far away: untouched
+    assert np.array_equal(out[:90], img[:90])               # outside the soft edge: untouched
+    assert np.array_equal(inp(img, np.zeros_like(mask)), img)
+
+
+def test_remove_strokes_change_the_photo_not_the_cutout(tiny_model):
+    p, arr = prep()
+    calls = []
+    real = P.Inpainter(P.Inpainter.find(tiny_model))
+    p.inpainter = lambda img, m: (calls.append(1), real(img, m))[1]
+    remove = ("remove", 0.05, ((0.1, 0.5), (0.1, 0.6)))        # red background, left side
+    before_alpha = p.photo(Edit())[1]
+    main, a = p.photo(Edit(strokes=(remove,)))
+    assert np.array_equal(a, before_alpha)                     # outline unchanged
+    px = np.asarray(main)[55, 20]
+    assert abs(int(px[0]) - 128) <= 3 and abs(int(px[1]) - 128) <= 3   # filled
+    assert tuple(np.asarray(main)[5, 190]) == (200, 40, 40)    # rest as photographed
+    assert len(calls) == 1
+    second = ("remove", 0.05, ((0.9, 0.2),))
+    p.photo(Edit(strokes=(remove, second)))
+    assert len(calls) == 2                                     # only the new stroke ran
+    p.photo(Edit(strokes=(remove,)))                           # undo: cached
+    assert len(calls) == 2
+    p.inpainter = None                                         # no model: strokes ignored
+    p._strokes = ((), None)
+    assert np.array_equal(np.asarray(p.photo(Edit(strokes=(("remove", 0.05, ((0.4, 0.4),)),)),
+                                             )[0]), arr)
+
+
+def test_window_remove_object(jpegs, tiny_model):
+    from PySide6.QtWidgets import QApplication
+    from bgreplacer.app import MainWindow
+    from tests.test_ui_smoke import wait_idle
+
+    main, _, out = jpegs
+    app = QApplication.instance() or QApplication([])
+    w = MainWindow()
+    w.show()
+    w.models_dir = tiny_model
+    w.main_card.accept_path(str(main))
+    w.out_card.accept_path(str(out))
+    w.start()
+    wait_idle(app, w)
+    remove = w.brush_group.buttons()[2]
+    assert w.prep.inpainter is not None and remove.isEnabled()
+    w.set_tool("brush")
+    remove.click()
+    w.on_painted(0.1, 0.1, True)
+    w.on_painted(0.1, 0.3, False)
+    assert w.pending and w.edit.strokes == ()                  # shown, not applied yet
+    w.on_paint_done()
+    wait_idle(app, w)
+    (mode, _, pts), = w.edit.strokes
+    assert mode == "remove" and len(pts) == 2 and w.pending is None
+    w.undo_stroke()
+    assert w.edit.strokes == ()
+    w.discard()
+    w.close()

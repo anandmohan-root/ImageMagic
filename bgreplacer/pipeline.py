@@ -181,6 +181,50 @@ def _session(path: Path) -> ort.InferenceSession:
     return ort.InferenceSession(str(path), opts, providers=providers)
 
 
+class Inpainter:
+    """Removes objects: fills a masked area with matching scenery (LaMa, a
+    local ONNX model with a fixed 512 x 512 input)."""
+    SIZE = 512
+
+    def __init__(self, model_path: Path):
+        self.path = Path(model_path)
+        self.session = _session(self.path)
+
+    @staticmethod
+    def find(directory: Path | None = None) -> Path | None:
+        found = sorted((directory or models_dir()).glob("lama*.onnx"))
+        return found[0] if found else None
+
+    def __call__(self, img: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """img HxWx3 uint8, mask HxW 0..1 (1 = remove). Returns a new image;
+        only the masked area (with a soft edge) changes."""
+        ys, xs = np.nonzero(mask > 0.02)
+        if not len(xs):
+            return img
+        h, w = mask.shape
+        g = max(2, round(0.003 * max(h, w)))       # also take the object's soft edge
+        mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g + 1,) * 2))
+        ys, xs = np.nonzero(mask > 0.02)
+        # a square around the area, with room for context, sent at 512 x 512
+        side = max(128, 2 * max(xs.max() - xs.min(), ys.max() - ys.min()) + 32)
+        cx, cy = (xs.min() + xs.max()) // 2, (ys.min() + ys.max()) // 2
+        l, t = max(0, cx - side // 2), max(0, cy - side // 2)
+        r, b = min(w, l + side), min(h, t + side)
+        crop, cm = img[t:b, l:r], mask[t:b, l:r]
+        n = self.SIZE
+        x = cv2.resize(crop, (n, n), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+        m = (cv2.resize(cm, (n, n), interpolation=cv2.INTER_LINEAR) > 0.1).astype(np.uint8)
+        m = cv2.dilate(m, np.ones((7, 7), np.uint8)).astype(np.float32)   # cover the soft rim
+        out = self.session.run(None, {"image": x.transpose(2, 0, 1)[None],
+                                      "mask": m[None, None]})[0][0]
+        fill = cv2.resize(np.clip(out.transpose(1, 2, 0), 0, 255).astype(np.uint8),
+                          (r - l, b - t), interpolation=cv2.INTER_CUBIC)
+        k = np.clip(cm * 3.0, 0.0, 1.0)[..., None]       # the brush's soft rim counts as removed
+        res = img.copy()
+        res[t:b, l:r] = (crop * (1.0 - k) + fill * k + 0.5).astype(np.uint8)
+        return res
+
+
 class DepthEstimator:
     """Monocular depth (Depth Anything V2 Small) with a local ONNX model."""
 
@@ -299,8 +343,9 @@ class Edit:
     match     pull the subject's lighting towards the background's, 0..100
     look      colour grade for the whole picture (see LOOKS)
     vignette / grain   0..100, applied to the whole picture
-    strokes   hand fixes to the cut-out, in order: (mode, radius, points) with
-              mode "erase" or "restore", radius a fraction of the photo's
+    strokes   hand fixes, in order: (mode, radius, points) with mode "erase" or
+              "restore" (the cut-out) or "remove" (an object, filled in with
+              matching scenery), radius a fraction of the photo's
               longer side, points (x, y) fractions of the photo as loaded
               (before rotation and crop), so they survive both
     fill      background: "none" (the photo's own or the chosen image),
@@ -703,29 +748,43 @@ def clean_plate(img: Image.Image, alpha: np.ndarray) -> Image.Image:
                                            1.0 - mf, mf))
 
 
+def stroke_mask(shape: tuple[int, int], stroke: tuple) -> tuple[np.ndarray, tuple] | None:
+    """One soft round brush stroke: (mask 0..1, (x0, y0, x1, y1) where it lies)."""
+    h, w = shape
+    _, radius, points = stroke
+    r = max(1.0, radius * max(w, h))
+    pts = [(x * w, y * h) for x, y in points]
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    pad = int(2 * r) + 2                           # the soft edge reaches past the radius
+    x0, y0 = max(0, int(min(xs)) - pad), max(0, int(min(ys)) - pad)
+    x1, y1 = min(w, int(max(xs)) + pad + 1), min(h, int(max(ys)) + pad + 1)
+    if x0 >= x1 or y0 >= y1:
+        return None
+    m = np.zeros((y1 - y0, x1 - x0), np.float32)
+    ip = [(round(px - x0), round(py - y0)) for px, py in pts]
+    core = max(1, round(r * 0.8))                  # solid core, soft rim from the blur
+    for p0, p1 in zip(ip, ip[1:] or ip):
+        cv2.line(m, p0, p1, 1.0, 2 * core, cv2.LINE_AA)
+        cv2.circle(m, p1, core, 1.0, -1, cv2.LINE_AA)
+    m = cv2.GaussianBlur(m, (0, 0), max(0.5, r * 0.25))
+    np.clip(m * 1.1, 0.0, 1.0, out=m)              # blur dims the core a little: keep it solid
+    return m, (x0, y0, x1, y1)
+
+
 def apply_strokes(alpha: np.ndarray, strokes: tuple) -> tuple[np.ndarray, np.ndarray | None]:
-    """The alpha after the hand-painted strokes, and how much each pixel was
-    restored (None if nothing was). Each stroke is a soft round brush."""
-    h, w = alpha.shape
+    """The alpha after the hand-painted erase / restore strokes, and how much
+    each pixel was restored (None if nothing was). "remove" strokes change
+    the photo, not the alpha, and are skipped here."""
     a = alpha.copy()
     restored = None
-    for mode, radius, points in strokes:
-        r = max(1.0, radius * max(w, h))
-        pts = [(x * w, y * h) for x, y in points]
-        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-        pad = int(2 * r) + 2                       # the soft edge reaches past the radius
-        x0, y0 = max(0, int(min(xs)) - pad), max(0, int(min(ys)) - pad)
-        x1, y1 = min(w, int(max(xs)) + pad + 1), min(h, int(max(ys)) + pad + 1)
-        if x0 >= x1 or y0 >= y1:
+    for stroke in strokes:
+        if stroke[0] == "remove":
             continue
-        m = np.zeros((y1 - y0, x1 - x0), np.float32)
-        ip = [(round(px - x0), round(py - y0)) for px, py in pts]
-        core = max(1, round(r * 0.8))              # solid core, soft rim from the blur
-        for p0, p1 in zip(ip, ip[1:] or ip):
-            cv2.line(m, p0, p1, 1.0, 2 * core, cv2.LINE_AA)
-            cv2.circle(m, p1, core, 1.0, -1, cv2.LINE_AA)
-        m = cv2.GaussianBlur(m, (0, 0), max(0.5, r * 0.25))
-        np.clip(m * 1.1, 0.0, 1.0, out=m)          # blur dims the core a little: keep it solid
+        found = stroke_mask(a.shape, stroke)
+        if found is None:
+            continue
+        m, (x0, y0, x1, y1) = found
+        mode = stroke[0]
         view = a[y0:y1, x0:x1]
         if mode == "erase":
             view *= 1.0 - m
@@ -767,7 +826,9 @@ class Prepared:
     depth: np.ndarray | None = None
     depth_focus: float = 1.0
     _cache: dict = field(default_factory=dict, repr=False)
-    _strokes: tuple = field(default=((), None), repr=False)   # (strokes, (alpha, fg)) last used
+    _strokes: tuple = field(default=((), None), repr=False)   # (strokes, layers) last used
+    inpainter: object | None = None    # Inpainter, for "remove" strokes
+    _removed: dict = field(default_factory=dict, repr=False)  # remove strokes -> (photo, mask)
 
     @property
     def suffix(self) -> str:
@@ -789,7 +850,7 @@ class Prepared:
             bg = self.bg.copy()
             bg.thumbnail((max_side, max_side), Image.Resampling.BILINEAR)
         return Prepared(main, alpha, bg, fg=fg, keep_bg=self.keep_bg, depth=self.depth,
-                        depth_focus=self.depth_focus)
+                        depth_focus=self.depth_focus, inpainter=self.inpainter)
 
     def backdrop(self, edit: Edit, size: tuple[int, int]) -> np.ndarray:
         """Background for the frame (cover-fitted new one, or the photo's own),
@@ -802,7 +863,9 @@ class Prepared:
             col = (top * (1.0 - t) + bottom * t + 0.5).astype(np.uint8)
             return np.ascontiguousarray(np.broadcast_to(col, (size[1], size[0], 3)))
         key = (size, edit.blur, edit.depth, edit.falloff, edit.focus, edit.focus_dist,
-               edit.bokeh, edit.glow) + ((edit.rot90, tuple(edit.src_crop)) if self.keep_bg else ())
+               edit.bokeh, edit.glow) + ((edit.rot90, tuple(edit.src_crop),
+                                          tuple(t for t in edit.strokes if t[0] == "remove"))
+                                         if self.keep_bg else ())
         if key not in self._cache:
             self._cache.clear()
             bg = self.photo(edit, "plate")[0] if self.keep_bg else cover_fit(self.bg, size)
@@ -835,27 +898,69 @@ class Prepared:
         d = cv2.resize(d[t:b, l:r], size, interpolation=cv2.INTER_LINEAR)
         return np.clip(np.abs(d - f) / span, 0.0, 1.0)
 
-    def _painted(self, strokes: tuple) -> tuple[np.ndarray, Image.Image | None]:
-        """Alpha and edge-cleaned colours after the hand strokes; cached for the
-        last strokes. Restored areas take their colour from the photo itself."""
+    def removed(self, removes: tuple) -> tuple[np.ndarray, np.ndarray] | None:
+        """The photo with the objects of the "remove" strokes filled in, and
+        where it changed (0..1). Each step is kept, so a new stroke costs one
+        model run and undo costs none."""
+        if not removes or self.inpainter is None:
+            return None
+        n = len(removes)
+        while n and removes[:n] not in self._removed:
+            n -= 1
+        img, where = self._removed[removes[:n]] if n else (np.asarray(self.main),
+                                                            np.zeros(self.alpha.shape, np.float32))
+        for i in range(n, len(removes)):
+            found = stroke_mask(where.shape, removes[i])
+            if found is not None:
+                m = np.zeros_like(where)
+                sm, (x0, y0, x1, y1) = found
+                m[y0:y1, x0:x1] = sm
+                new = self.inpainter(img, m)
+                changed = (new != img).any(axis=2).astype(np.float32)   # the fill's whole reach
+                img, where = new, np.maximum(where, changed)
+            self._removed[removes[:i + 1]] = (img, where)
+        return self._removed[removes]
+
+    def _painted(self, strokes: tuple) -> tuple[np.ndarray, dict]:
+        """Alpha and photo layers ("main", "fg", "plate") after the hand strokes;
+        cached for the last strokes. Restored areas take their colour from the
+        photo itself; removed objects are filled in on every layer."""
+        layers = {"main": self.main, "fg": self.fg, "plate": self.bg if self.keep_bg else None}
         if not strokes:
-            return self.alpha, self.fg
+            return self.alpha, layers
         if self._strokes[0] != strokes:
             a, restored = apply_strokes(self.alpha, strokes)
-            fg = self.fg
-            if restored is not None and fg is not None:
+            removed = self.removed(tuple(s for s in strokes if s[0] == "remove"))
+            main = np.asarray(self.main)
+            if removed is not None:
+                main, where = removed
+                k = where[..., None]
+                layers["main"] = Image.fromarray(main)
+                for name in ("fg", "plate"):
+                    if layers[name] is not None:
+                        layers[name] = Image.fromarray((np.asarray(layers[name]) * (1.0 - k)
+                                                        + main * k + 0.5).astype(np.uint8))
+            if restored is not None and layers["fg"] is not None:
                 k = restored[..., None]
-                fg = Image.fromarray((np.asarray(fg) * (1.0 - k) + np.asarray(self.main) * k
-                                      + 0.5).astype(np.uint8))
-            self._strokes = (strokes, (a, fg))
+                layers["fg"] = Image.fromarray((np.asarray(layers["fg"]) * (1.0 - k) + main * k
+                                                + 0.5).astype(np.uint8))
+            self._strokes = (strokes, (a, layers))
         return self._strokes[1]
+
+    def orient(self, edit: Edit, a: np.ndarray) -> np.ndarray:
+        """An array the size of the photo as loaded, turned and cropped like photo()."""
+        k = edit.rot90 % 4
+        if k:
+            a = np.ascontiguousarray(np.rot90(a, -k))
+        l, t, r, b = _box((a.shape[1], a.shape[0]), edit.src_crop)
+        return a[t:b, l:r]
 
     def photo(self, edit: Edit, layer: str = "main") -> tuple[Image.Image, np.ndarray]:
         """A photo layer and the alpha (with hand strokes) after rotation and
         source crop. layer: "main" (original), "fg" (edge-cleaned) or "plate"
         (own background)."""
-        a, fg = self._painted(edit.strokes)
-        img = {"fg": fg, "plate": self.bg if self.keep_bg else None}.get(layer) or self.main
+        a, layers = self._painted(edit.strokes)
+        img = layers.get(layer) or layers["main"]
         k = edit.rot90 % 4
         if k:
             img = img.transpose([None, Image.Transpose.ROTATE_270,

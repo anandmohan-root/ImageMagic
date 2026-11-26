@@ -12,7 +12,11 @@ Editor tools. Each tab shows the one or two controls most people need first; the
   - **Natural look** sets Soft edges, a little Edge light and Match the light, so the person looks like they belong in the picture.
   - **Portrait blur** blurs the background like a camera with a big lens. When you keep the photo's own background it uses Blur by distance, with the person sharp; otherwise it uses Blur the background.
 - **Adjust** also has **Turn the whole photo** left or right in 90° steps, **Tilt the person** ±45°, set **Person size** (10–400%, or scroll the mouse wheel), and drag the person to move them. **Center** puts the person in the middle, and **Reset all** undoes every change.
-- **Outline:** fix the outline of the person by hand. The preview shows the photo with the parts that are not part of the person dimmed and tinted red. Choose **Erase** to take away a part (for example a piece of the old background) or **Restore** to bring a part back (for example an ear that was missed), set **Brush size**, and paint. The brush has a soft edge. **Undo** (or Ctrl+Z) removes the last stroke and **Clear all** removes every stroke. To fix small parts like hair, scroll on the photo to zoom in (up to 8×, around the mouse), and drag with the right mouse button to move around; **Show whole photo** zooms back out. Zoom works only on this tab. Strokes stay on the right part of the photo when you turn or trim it, and every other tool, the saved picture and the PNG use the fixed outline. Restored parts use the photo's own colours.
+- **Brush:** paint on the photo. The preview shows the photo with the parts that are not part of the person dimmed and tinted red. Choose what the brush does, set **Brush size**, and paint. The brush has a soft edge.
+  - **Erase from person** takes a part away from the person (for example a piece of the old background), and **Restore to person** brings a part back (for example an ear that was missed). Restored parts use the photo's own colours.
+  - **Remove object** takes away something you don't want, such as a bin or a stranger. The stroke shows in blue while you paint; when you let go, the area is filled in with matching scenery by the LaMa model (about 2 to 4 seconds on this laptop). It changes the photo itself, so it works with the photo's own background and on the person too. It is greyed out if the model file is missing.
+  - **Undo** (or Ctrl+Z) removes the last stroke and **Clear all** removes every stroke. Undoing a removal is instant. To fix small parts like hair, scroll on the photo to zoom in (up to 8×, around the mouse), and drag with the right mouse button to move around; **Show whole photo** zooms back out. Zoom works only on this tab.
+  - Strokes stay on the right part of the photo when you turn or trim it, and every other tool, the saved picture and the PNG use them. Save repeats each removal on the full-size photo.
 - **Colours:** **Background** chooses what is behind the person: **Photo** (or **New image**, if you picked one), a plain **Colour**, or a **Colour fade** from one colour at the top to another at the bottom. Click a colour button to pick its colour. Saving with a colour or a fade uses the `_bg-replaced` name. **Change the colours of** **Person** or **Background** sets brightness, contrast and saturation (−100 to +100) for each one.
 - **Edges:** how the person sits on the background.
   - Shown first: **Soft edges** makes the outline softer, and **Shadow** adds a soft shadow of the person on the background behind them. The shadow suits a person near a wall or backdrop; it is not a ground shadow under the feet.
@@ -64,7 +68,7 @@ Code: [bgreplacer/pipeline.py](bgreplacer/pipeline.py) (processing), [bgreplacer
 
 ## Setup (once)
 
-These steps also set the app up on another PC after cloning the repository. The repository holds only the source code. The Python environment, the models (about 2.1 GB) and the portable build are too large for GitHub and are recreated by the steps below.
+These steps also set the app up on another PC after cloning the repository. The repository holds only the source code. The Python environment, the models (about 2.3 GB) and the portable build are too large for GitHub and are recreated by the steps below.
 
 Requires Git and Python 3.11+ (tested with 3.13).
 
@@ -88,17 +92,17 @@ py -m venv .venv
 .venv\Scripts\python -m pip install -r requirements-dev.txt
 ```
 
-Download the models. This is the only step that uses the network, about 2.1 GB:
+Download the models. This is the only step that uses the network, about 2.3 GB:
 
 ```bash
 .venv\Scripts\python scripts\fetch_models.py
 ```
 
-This puts four models in `models\` and writes their checksums to `models\SHA256SUMS.txt`: `BiRefNet-general-epoch_244.onnx` (MIT), `isnet-general-use.onnx` (Apache-2.0), `BiRefNet-matting-epoch_100.onnx` (MIT repository; for fine hair edges) and `depth-anything-v2-small.onnx` (Apache-2.0; optional, for Depth blur). Without the matting model the cut-out skips its fine-hair step, and without the depth model Depth blur is disabled. See [models/MODEL_LICENSES.txt](models/MODEL_LICENSES.txt).
+This puts five models in `models\` and writes their checksums to `models\SHA256SUMS.txt`: `BiRefNet-general-epoch_244.onnx` (MIT), `isnet-general-use.onnx` (Apache-2.0), `BiRefNet-matting-epoch_100.onnx` (MIT repository; for fine hair edges) `depth-anything-v2-small.onnx` (Apache-2.0; optional, for Blur by distance) and `lama_fp32.onnx` (Apache-2.0; optional, for Remove object). Without the matting model the cut-out skips its fine-hair step, without the depth model Blur by distance is disabled, and without the LaMa model Remove object is greyed out. See [models/MODEL_LICENSES.txt](models/MODEL_LICENSES.txt).
 
 ## Run
 
-**Recommended: the portable app.** Double-click **ImageMagic** on the desktop, or `dist\ImageMagic\ImageMagic.cmd`. The folder holds everything the app needs: a Python runtime, only the libraries the app uses, the code and the models. It works offline, needs no install, and you can copy the whole folder (about 2.5 GB) to another Windows PC. Its only programs are `python.exe` and `pythonw.exe`, signed by the Python Software Foundation, so Smart App Control lets it run. Tested on 2026-11-09: no block events. Rebuild it after code changes:
+**Recommended: the portable app.** Double-click **ImageMagic** on the desktop, or `dist\ImageMagic\ImageMagic.cmd`. The folder holds everything the app needs: a Python runtime, only the libraries the app uses, the code and the models. It works offline, needs no install, and you can copy the whole folder (about 2.7 GB) to another Windows PC. Its only programs are `python.exe` and `pythonw.exe`, signed by the Python Software Foundation, so Smart App Control lets it run. Tested on 2026-11-09: no block events. Rebuild it after code changes:
 
 ```bash
 .venv\Scripts\python scripts\make_portable.py
