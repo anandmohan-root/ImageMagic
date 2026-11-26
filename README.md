@@ -9,7 +9,8 @@ ImageMagic is an offline Windows photo editor (the project folder and code are s
 Editor tools:
 
 - **Adjust:** rotate the photo left or right in 90° steps, tilt the subject ±45°, set the subject's size (10–400%, or scroll the mouse wheel), and drag the subject to move it. **Center** puts the subject in the middle, and **Reset all** undoes every change.
-- **Colors:** brightness, contrast and saturation (−100 to +100), set separately for the **Subject** and the **Background**, whether new or the photo's own. Use them to match the person's lighting to the scene.
+- **Colors:** **Background** chooses what is behind the subject: **Photo** (or **New image**, if you picked one), a plain **Colour**, or a top-to-bottom **Gradient** of two colours. Click a colour button to pick its colour. Saving with a colour or gradient uses the `_bg-replaced` name.
+- **Colors** also has brightness, contrast and saturation (−100 to +100), set separately for the **Subject** and the **Background**, whether new or the photo's own. Use them to match the person's lighting to the scene.
 - **Blend:** controls how the subject merges with the background.
   - **Edge softness** feathers the outline.
   - **Edge shift** moves the outline: left shrinks it to remove a halo of the old background, right grows it to bring back lost detail.
@@ -18,6 +19,7 @@ Editor tools:
 - **Blur:** DSLR-style lens blur of the background; the subject stays sharp.
   - **Background blur** sets the overall strength.
   - **Depth blur** uses a depth model (Depth Anything V2 Small) to measure distance in the photo: things at the subject's distance stay sharp, and blur grows the farther away (or nearer) they are, as with a real lens. It works only when the photo keeps its own background.
+  - **Focus distance** chooses which distance stays sharp with Depth blur: left is near, right is far. It starts at the subject's distance and shows **Subject** until you move it. The subject itself always stays sharp.
   - **Focus falloff** adds blur that grows with distance from the **focus line** (0 = top of the picture, 100 = bottom). It imitates depth of field on a flat background.
   - **Bokeh shape** makes out-of-focus lights round or hexagonal, and **Highlight glow** sets how strongly they bloom.
 - **Looks:** finishing for the whole picture, so subject and background read as one photo.
@@ -26,6 +28,7 @@ Editor tools:
   - **Vignette** darkens the corners, and **Grain** adds fine film grain.
 - **Crop:** choose **Result** to crop the finished picture freely or to Original, 1:1, 4:5, 3:2 or 16:9. Choose **Main photo** to trim the original photo first, for example to remove an object at the edge; the result frame follows this crop.
 - **Hold to see original:** press and hold to compare with the original photo.
+- **Save cut-out as PNG** writes only the subject, with your rotation, tilt, size, position, edges, subject colours, look and result crop, on a transparent background, as `<main-name>_cutout.png`. The editor stays open. It never overwrites a file.
 - **Save** renders the result at full resolution and writes it. **Discard** writes nothing. Clicking the action button again with the same photos reopens the editor instantly, without cutting the subject out again.
 - **Start new:** appears after Save or Discard. It clears the photo, the background, the cut-out choice and all edits, so the app is as it was when it opened. Only the output folder is kept.
 

@@ -946,7 +946,7 @@ FX = {
               ("shadow_dir", "SHADOW DIRECTION", -100, 100),
               ("shadow_soft", "SHADOW SOFTNESS", 0, 100)],
     "blur": [("blur", "BACKGROUND BLUR", 0, 100), ("depth", "DEPTH BLUR", 0, 100),
-             ("falloff", "FOCUS FALLOFF", 0, 100),
+             ("focus_dist", "FOCUS DISTANCE", 0, 100), ("falloff", "FOCUS FALLOFF", 0, 100),
              ("focus", "FOCUS LINE", 0, 100), ("glow", "HIGHLIGHT GLOW", 0, 100)],
     "looks": [("match", "MATCH LIGHTING", 0, 100), ("vignette", "VIGNETTE", 0, 100),
               ("grain", "GRAIN", 0, 100)],
@@ -955,6 +955,8 @@ FX_HINTS = {
     "shift": "Left removes a halo of the old background; right brings back lost detail.",
     "depth": "Blur grows with real distance from the subject. Works only when the photo "
              "keeps its own background.",
+    "focus_dist": "Which distance stays sharp with Depth blur: left = near, right = far. "
+                  "It starts at the subject's distance.",
     "focus": "Falloff adds blur away from the focus line: 0 = top of the picture, "
              "100 = bottom.",
     "match": "Pulls the subject's brightness and colour towards the background's.",
@@ -1211,10 +1213,33 @@ class MainWindow(QWidget):
         ol.addStretch()
 
         # colors options
-        colors = QWidget()
+        colors = QWidget(objectName="page")
         cl = QVBoxLayout(colors)
-        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setContentsMargins(0, 0, 8, 0)
         cl.setSpacing(8)
+        cl.addWidget(section("BACKGROUND"))
+        fills = QHBoxLayout()
+        fills.setSpacing(8)
+        self.fill_group = QButtonGroup(self)
+        for key, text in (("none", "Photo"), ("color", "Colour"), ("gradient", "Gradient")):
+            chip = QPushButton(text, objectName="chip", checkable=True)
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setProperty("fill", key)
+            chip.setChecked(key == "none")
+            self.fill_group.addButton(chip)
+            fills.addWidget(chip)
+        self.fill_group.buttonClicked.connect(lambda b: self.set_fill(b.property("fill")))
+        cl.addLayout(fills)
+        picks = QHBoxLayout()
+        picks.setSpacing(8)
+        self.fill_buttons = []
+        for i in range(2):
+            b = tool_button("Colour", None, a)
+            b.clicked.connect(lambda _=False, i=i: self.pick_fill_color(i))
+            picks.addWidget(b)
+            self.fill_buttons.append(b)
+        cl.addLayout(picks)
+        cl.addSpacing(6)
         cl.addWidget(section("APPLY TO"))
         targets = QHBoxLayout()
         targets.setSpacing(8)
@@ -1308,12 +1333,20 @@ class MainWindow(QWidget):
         kl.addWidget(self.crop_pages, 1)
 
         self.tool_pages = QStackedWidget()
-        for w in (adjust, colors, *fx_pages, crop):
+        colors_area = QScrollArea()                 # taller than the panel on small windows
+        colors_area.setWidget(colors)
+        colors_area.setWidgetResizable(True)
+        colors_area.setFrameShape(QFrame.NoFrame)
+        colors_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        for w in (adjust, colors_area, *fx_pages, crop):
             self.tool_pages.addWidget(w)
 
         self.compare_btn = tool_button("Hold to see original", "eye", a)
         self.compare_btn.pressed.connect(lambda: self.peek(True))
         self.compare_btn.released.connect(lambda: self.peek(False))
+        self.png_btn = tool_button("Save cut-out as PNG", "drop", a)
+        self.png_btn.setToolTip("Only the subject, with your edits, on a transparent background.")
+        self.png_btn.clicked.connect(self.save_png)
 
         self.discard_btn = QPushButton("  Discard", objectName="secondary")
         self.discard_btn.setIcon(icon("trash", c["danger"], 18))
@@ -1337,6 +1370,7 @@ class MainWindow(QWidget):
         lay.addWidget(seg)
         lay.addWidget(self.tool_pages, 1)
         lay.addWidget(self.compare_btn)
+        lay.addWidget(self.png_btn)
         lay.addLayout(actions)
         self.edit_page = page
         return page
@@ -1528,6 +1562,8 @@ class MainWindow(QWidget):
         for key, (slider, label) in self.blend_sliders.items():
             v = slider.value()
             label.setText(f"{v:+d}" if (key in SIGNED and v) else str(v))
+        if self.edit.focus_dist < 0:
+            self.blend_sliders["focus_dist"][1].setText("Subject")
         n = len(self.photos)
         self.collage_save.setEnabled(n >= collage.MIN_PHOTOS and bool(self.out_card.path)
                                      and not busy)
@@ -1668,7 +1704,9 @@ class MainWindow(QWidget):
     # ---------------------------------------------------------- editor
     def enter_edit(self, prep):
         self.prep, self.pv = prep, prep.preview(1400)
-        self.blend_sliders["depth"][0].setEnabled(prep.depth is not None)
+        for key in ("depth", "focus_dist"):
+            self.blend_sliders[key][0].setEnabled(prep.depth is not None)
+        self.fill_group.buttons()[0].setText("Photo" if prep.keep_bg else "New image")
         self.editing = True
         self.edit = pipeline.Edit()
         self.aspect = None
@@ -1680,6 +1718,7 @@ class MainWindow(QWidget):
             b.setChecked(b.property("aspect") == "Free")
         self.sync_tone_sliders()
         self.sync_blend_sliders()
+        self.sync_fill()
         self.view.set_busy(False)
         self.animate_bar(100)
         self.pages.setCurrentIndex(1)
@@ -1769,6 +1808,7 @@ class MainWindow(QWidget):
             b.setChecked(b.property("aspect") == "Free")
         self.sync_tone_sliders()
         self.sync_blend_sliders()
+        self.sync_fill()
         self.render_now()
         self.refresh()
 
@@ -1795,8 +1835,11 @@ class MainWindow(QWidget):
     # blend
     def sync_blend_sliders(self):
         for key, (slider, _) in self.blend_sliders.items():
+            v = getattr(self.edit, key)
+            if key == "focus_dist" and v < 0:        # "at the subject": show where that is
+                v = round((1.0 - self.prep.depth_focus) * 100) if self.prep else 50
             slider.blockSignals(True)
-            slider.setValue(getattr(self.edit, key))
+            slider.setValue(v)
             slider.blockSignals(False)
         for field, group in self.chip_groups.items():
             for chip in group.buttons():
@@ -1811,6 +1854,29 @@ class MainWindow(QWidget):
         defaults = pipeline.Edit()
         self.set_edit(**{f: getattr(defaults, f) for f in fields})
         self.sync_blend_sliders()
+
+    def sync_fill(self):
+        """Background chips and colour buttons follow self.edit."""
+        e = self.edit
+        for chip in self.fill_group.buttons():
+            chip.setChecked(chip.property("fill") == e.fill)
+        names = ("Top colour", "Bottom colour") if e.fill == "gradient" else ("Colour", "")
+        for b, rgb, name in zip(self.fill_buttons, e.fill_colors, names):
+            b.setText("  " + name)
+            b.setIcon(QIcon(swatch(rgb, self.c["border"])))
+            b.setVisible(e.fill == "gradient" or (e.fill == "color" and name == "Colour"))
+
+    def set_fill(self, fill: str):
+        self.set_edit(fill=fill)
+        self.sync_fill()
+
+    def pick_fill_color(self, i: int):
+        colors = list(self.edit.fill_colors)
+        q = QColorDialog.getColor(QColor(*colors[i]), self, "Background colour")
+        if q.isValid():
+            colors[i] = (q.red(), q.green(), q.blue())
+            self.set_edit(fill_colors=tuple(colors))
+            self.sync_fill()
 
     def reset_tone(self):
         self.set_edit(subj_tone=(0, 0, 0), bg_tone=(0, 0, 0))
@@ -1869,9 +1935,32 @@ class MainWindow(QWidget):
             progress(20, "Rendering full size")
             img = prep.render(edit)
             progress(85, "Saving")
-            return str(pipeline.save_jpeg(img, main, out_dir, prep.exif, prep.icc, prep.suffix))
+            return str(pipeline.save_jpeg(img, main, out_dir, prep.exif, prep.icc,
+                                          prep.suffix_for(edit)))
 
         self.run_job(job, self.on_saved, "Saving…")
+
+    def save_png(self):
+        if self.busy() or self.prep is None:
+            return
+        prep, edit = self.prep, self.edit
+        main, out_dir = self.main_card.path, self.out_card.path
+
+        def job(progress):
+            progress(20, "Rendering full size")
+            img = prep.render_cutout(edit)
+            progress(85, "Saving")
+            return str(pipeline.save_png(img, main, out_dir, prep.icc))
+
+        self.run_job(job, self.on_png_saved, "Saving…")
+
+    def on_png_saved(self, out: str):
+        """The editor stays open: the PNG is an extra, not the result."""
+        self.last_output = out
+        self.view.set_busy(False)
+        self.animate_bar(100)
+        self.set_status(f"✓  Saved cut-out as {Path(out).name}", "ok")
+        self.reveal.show()
 
     def on_saved(self, out: str):
         self.last_output = out

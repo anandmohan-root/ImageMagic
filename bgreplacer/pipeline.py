@@ -32,39 +32,52 @@ def load_image(path: str | Path) -> tuple[Image.Image, Image.Exif, bytes | None]
 
 
 def unique_output_path(main_path: str | Path, out_dir: str | Path,
-                       suffix: str = "_bg-replaced") -> Path:
-    """<out_dir>/<main-stem><suffix>.jpg, then _1, _2 ... if taken."""
+                       suffix: str = "_bg-replaced", ext: str = ".jpg") -> Path:
+    """<out_dir>/<main-stem><suffix><ext>, then _1, _2 ... if taken."""
     stem = Path(main_path).stem + suffix
     out_dir = Path(out_dir)
-    candidate = out_dir / f"{stem}.jpg"
+    candidate = out_dir / f"{stem}{ext}"
     n = 1
     while candidate.exists():
-        candidate = out_dir / f"{stem}_{n}.jpg"
+        candidate = out_dir / f"{stem}_{n}{ext}"
         n += 1
     return candidate
+
+
+def _save_new(img: Image.Image, main_path, out_dir, suffix: str, ext: str, fmt: str,
+              **kwargs) -> Path:
+    """Write img to a new file. Never overwrites, never writes to main_path."""
+    main_resolved = Path(main_path).resolve()
+    while True:
+        out = unique_output_path(main_path, out_dir, suffix, ext)
+        if out.resolve() == main_resolved:
+            raise RuntimeError("Refusing to write to the main image's path")
+        try:
+            with open(out, "xb") as f:   # exclusive create: fails if file exists
+                img.save(f, format=fmt, **kwargs)
+            return out
+        except FileExistsError:          # appeared between check and create
+            continue
 
 
 def save_jpeg(img: Image.Image, main_path: str | Path, out_dir: str | Path,
               exif: Image.Exif | None = None, icc: bytes | None = None,
               suffix: str = "_bg-replaced") -> Path:
     """Save as JPEG q95 with EXIF. Never overwrites, never writes to main_path."""
-    main_resolved = Path(main_path).resolve()
     kwargs = {"quality": 95}
     if exif is not None:
         exif[ORIENTATION_TAG] = 1        # pixels are already upright
         kwargs["exif"] = exif.tobytes()
     if icc:
         kwargs["icc_profile"] = icc
-    while True:
-        out = unique_output_path(main_path, out_dir, suffix)
-        if out.resolve() == main_resolved:
-            raise RuntimeError("Refusing to write to the main image's path")
-        try:
-            with open(out, "xb") as f:   # exclusive create: fails if file exists
-                img.save(f, format="JPEG", **kwargs)
-            return out
-        except FileExistsError:          # appeared between check and create
-            continue
+    return _save_new(img, main_path, out_dir, suffix, ".jpg", "JPEG", **kwargs)
+
+
+def save_png(img: Image.Image, main_path: str | Path, out_dir: str | Path,
+             icc: bytes | None = None, suffix: str = "_cutout") -> Path:
+    """Save as PNG, keeping transparency. Never overwrites, never writes to main_path."""
+    return _save_new(img, main_path, out_dir, suffix, ".png", "PNG",
+                     **({"icc_profile": icc} if icc else {}))
 
 
 # -------------------------------------------------------------- compositing
@@ -278,12 +291,17 @@ class Edit:
               (needs the depth model and the photo's own background)
     falloff   extra blur growing with distance from the focus line, 0..100
     focus     focus line height, 0 (top) .. 100 (bottom)
+    focus_dist  distance that stays sharp with depth blur: 0 (nearest) .. 100
+              (farthest), or -1 = the subject's own distance
     bokeh     aperture shape: "round" or "hex";  glow: highlight bloom 0..100
     shadow / shadow_dir / shadow_soft   subject's shadow on the background:
               strength 0..100, direction -100 (left) .. 100 (right), softness 0..100
     match     pull the subject's lighting towards the background's, 0..100
     look      colour grade for the whole picture (see LOOKS)
     vignette / grain   0..100, applied to the whole picture
+    fill      background: "none" (the photo's own or the chosen image),
+              "color" (fill_colors[0]) or "gradient" (fill_colors[0] at the
+              top to fill_colors[1] at the bottom)
     """
     rot90: int = 0
     src_crop: tuple = (0.0, 0.0, 1.0, 1.0)
@@ -300,6 +318,7 @@ class Edit:
     depth: int = 0
     falloff: int = 0
     focus: int = 100
+    focus_dist: int = -1
     bokeh: str = "round"
     glow: int = 50
     shadow: int = 0
@@ -309,6 +328,8 @@ class Edit:
     look: str = "none"
     vignette: int = 0
     grain: int = 0
+    fill: str = "none"
+    fill_colors: tuple = ((255, 255, 255), (176, 190, 212))
 
     def rotated(self, k: int) -> "Edit":
         """Turn the photo k quarter turns (positive = clockwise), keeping
@@ -703,6 +724,10 @@ class Prepared:
     def suffix(self) -> str:
         return "_edited" if self.keep_bg else "_bg-replaced"
 
+    def suffix_for(self, edit: Edit) -> str:
+        """A colour or gradient fill replaces the background too."""
+        return "_bg-replaced" if edit.fill != "none" else self.suffix
+
     def preview(self, max_side: int) -> "Prepared":
         """Downscaled copy for fast interactive rendering."""
         main = self.main.copy()
@@ -720,8 +745,15 @@ class Prepared:
     def backdrop(self, edit: Edit, size: tuple[int, int]) -> np.ndarray:
         """Background for the frame (cover-fitted new one, or the photo's own),
         lens-blurred; cached for the last setting."""
-        key = (size, edit.blur, edit.depth, edit.falloff, edit.focus, edit.bokeh, edit.glow) + \
-            ((edit.rot90, tuple(edit.src_crop)) if self.keep_bg else ())
+        if edit.fill != "none":                    # plain colour or gradient: nothing to blur
+            top, bottom = (np.array(c, np.float32) for c in edit.fill_colors)
+            t = np.linspace(0.0, 1.0, size[1], dtype=np.float32)[:, None, None]
+            if edit.fill == "color":
+                t = t * 0.0
+            col = (top * (1.0 - t) + bottom * t + 0.5).astype(np.uint8)
+            return np.ascontiguousarray(np.broadcast_to(col, (size[1], size[0], 3)))
+        key = (size, edit.blur, edit.depth, edit.falloff, edit.focus, edit.focus_dist,
+               edit.bokeh, edit.glow) + ((edit.rot90, tuple(edit.src_crop)) if self.keep_bg else ())
         if key not in self._cache:
             self._cache.clear()
             bg = self.photo(edit, "plate")[0] if self.keep_bg else cover_fit(self.bg, size)
@@ -740,9 +772,12 @@ class Prepared:
         return self._cache[key]
 
     def depth_distance(self, edit: Edit, size: tuple[int, int]) -> np.ndarray:
-        """How far each background pixel is from the subject in depth, 0..1,
-        turned and cropped like the photo."""
+        """How far each background pixel is from the focus distance (the
+        subject's, unless focus_dist is set) in depth, 0..1, turned and
+        cropped like the photo."""
         d, f = self.depth, self.depth_focus
+        if edit.focus_dist >= 0:
+            f = 1.0 - edit.focus_dist / 100          # depth: 1 = nearest
         span = max(f - float(d.min()), float(d.max()) - f, 1e-3)
         k = edit.rot90 % 4
         if k:
@@ -783,8 +818,9 @@ class Prepared:
         l, t, r, b = edit.out_crop
         return (l + r) / 2 - px, (t + b) / 2 - py
 
-    def render(self, edit: Edit, crop: bool = True) -> Image.Image:
-        """Composite with all edits applied. crop=False skips the final crop."""
+    def subject(self, edit: Edit) -> tuple[np.ndarray, np.ndarray]:
+        """The cut-out (edge-cleaned colours, alpha) after rotation, photo crop,
+        edge shift and softness, tilt, size and position."""
         img, a = self.photo(edit, "fg")
         w, h = img.size
         fg = np.asarray(img)
@@ -798,6 +834,24 @@ class Prepared:
                                 borderMode=cv2.BORDER_CONSTANT)
             a = cv2.warpAffine(a, m, (w, h), flags=cv2.INTER_LINEAR,
                                borderMode=cv2.BORDER_CONSTANT)
+        return fg, a
+
+    def render_cutout(self, edit: Edit) -> Image.Image:
+        """Transparent RGBA picture of the edited subject: subject colours and
+        look applied, result crop applied; background, shadow, light wrap,
+        match lighting, vignette and grain left out."""
+        fg, a = self.subject(edit)
+        rgb = finish(tone(fg, edit.subj_tone), edit.look)
+        out = Image.fromarray(np.dstack([rgb, (np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8)]),
+                              "RGBA")
+        if tuple(edit.out_crop) != (0.0, 0.0, 1.0, 1.0):
+            out = out.crop(_box(out.size, edit.out_crop))
+        return out
+
+    def render(self, edit: Edit, crop: bool = True) -> Image.Image:
+        """Composite with all edits applied. crop=False skips the final crop."""
+        fg, a = self.subject(edit)
+        h, w = a.shape
         bg = tone(self.backdrop(edit, (w, h)), edit.bg_tone)
         fg = match_light(tone(fg, edit.subj_tone), bg, a, edit.match)
         bg = cast_shadow(bg, a, edit.shadow, edit.shadow_dir, edit.shadow_soft)
