@@ -380,7 +380,8 @@ class Canvas(QWidget):
     view  - photo, or before/after compare with a draggable divider
     move  - edited result; drag moves the subject, wheel resizes it
     crop  - an image with a crop rectangle (drag corners, edges or inside)
-    brush - an image you paint on; a circle shows the brush
+    brush - an image you paint on; a circle shows the brush. The wheel zooms
+            (around the mouse) and a right-button drag moves the zoomed image
     """
     dropped = Signal(str)
     moved = Signal(float, float)       # drag delta as a fraction of the shown image
@@ -407,6 +408,9 @@ class Canvas(QWidget):
         self._last = QPointF()
         self.brush_r = 10.0              # brush radius in pixels of the shown image
         self._mouse: QPointF | None = None
+        self.zoom = 1.0                  # brush mode only: 1 = whole image fits
+        self.pan = QPointF()             # zoomed image centre, relative to the fitted centre
+        self._panning: QPointF | None = None
         self.spin = QTimer(self, interval=16, timeout=self._tick)
         self.anim = QPropertyAnimation(self, b"split", self)
         self.setAcceptDrops(True)
@@ -442,7 +446,41 @@ class Canvas(QWidget):
         self.update()
 
     def set_image(self, pm: QPixmap, mode: str):
+        if mode != "brush":
+            self.reset_zoom()
         self.image, self.mode = pm, mode
+        self.update()
+
+    MAX_ZOOM = 8.0
+
+    def reset_zoom(self):
+        self.zoom, self.pan = 1.0, QPointF()
+        self.update()
+
+    def _clamp_pan(self, base: QRectF):
+        """Keep the zoomed image covering its normal place: no empty gaps."""
+        mx = base.width() * (self.zoom - 1) / 2
+        my = base.height() * (self.zoom - 1) / 2
+        self.pan = QPointF(min(mx, max(-mx, self.pan.x())), min(my, max(-my, self.pan.y())))
+
+    def zoom_at(self, pos: QPointF, steps: float):
+        """Zoom by 1.25 per wheel step, keeping the point under pos still."""
+        r1 = self._fit(self.image)
+        z = min(self.MAX_ZOOM, max(1.0, self.zoom * 1.25 ** steps))
+        if z == self.zoom:
+            return
+        fx, fy = (pos.x() - r1.left()) / r1.width(), (pos.y() - r1.top()) / r1.height()
+        self.zoom = z
+        base = self._fit(self.image, zoomed=False)
+        w, h = base.width() * z, base.height() * z
+        centre = QPointF(pos.x() - fx * w + w / 2, pos.y() - fy * h + h / 2)
+        self.pan = centre - base.center()
+        self._clamp_pan(base)
+        self.update()
+
+    def pan_by(self, d: QPointF):
+        self.pan += d
+        self._clamp_pan(self._fit(self.image, zoomed=False))
         self.update()
 
     def set_crop(self, rect: tuple, aspect: float | None):
@@ -468,14 +506,16 @@ class Canvas(QWidget):
             return self.after if (self.after and not self._same_aspect()) else self.before
         return self.before if self.peek else self.image
 
-    def _fit(self, pm: QPixmap | None) -> QRectF:
+    def _fit(self, pm: QPixmap | None, zoomed: bool = True) -> QRectF:
         area = QRectF(self.rect()).adjusted(16, 16, -16, -16)
         if pm is None:
             return area
         w, h = pm.width() / pm.devicePixelRatio(), pm.height() / pm.devicePixelRatio()
         s = min(area.width() / w, area.height() / h)
+        if zoomed and self.mode == "brush":
+            s *= self.zoom
         r = QRectF(0, 0, w * s, h * s)
-        r.moveCenter(area.center())
+        r.moveCenter(area.center() + (self.pan if zoomed and self.mode == "brush" else QPointF()))
         return r
 
     def _crop_px(self) -> QRectF:
@@ -499,7 +539,7 @@ class Canvas(QWidget):
             return
         r = self._fit(pm)
         clip = QPainterPath()
-        clip.addRoundedRect(r, 14, 14)
+        clip.addRoundedRect(r.intersected(self._fit(pm, zoomed=False)), 14, 14)
         p.save()
         p.setClipPath(clip)
         p.drawPixmap(r, pm, QRectF(pm.rect()))
@@ -520,7 +560,10 @@ class Canvas(QWidget):
             self._chip(p, "Original", r.topLeft() + QPointF(12, 12), left=True)
         elif self.mode == "crop":
             self._crop_overlay(p, r)
-        elif self.mode == "brush" and self._mouse is not None and not self.busy:
+        elif self.mode == "brush" and self.zoom > 1 and not self.busy:
+            self._chip(p, f"Zoom {self.zoom * 100:.0f}%",
+                       self._fit(pm, zoomed=False).topLeft() + QPointF(12, 12), left=True)
+        if self.mode == "brush" and self._mouse is not None and not self.busy:
             k = self.brush_r * r.width() / max(1, pm.width())
             p.setBrush(Qt.NoBrush)
             for color, width in ((QColor(0, 0, 0, 140), 3), (QColor("white"), 1.5)):
@@ -650,6 +693,10 @@ class Canvas(QWidget):
                "rt": Qt.SizeBDiagCursor, "lb": Qt.SizeBDiagCursor, "move": Qt.SizeAllCursor}
 
     def mousePressEvent(self, e):
+        if self.mode == "brush" and e.button() == Qt.RightButton and not self.busy:
+            self._panning = e.position()               # right-drag moves the zoomed image
+            self.setCursor(Qt.ClosedHandCursor)
+            return
         if self.busy or e.button() != Qt.LeftButton:
             return
         pos = e.position()
@@ -679,6 +726,10 @@ class Canvas(QWidget):
             return
         if self.mode == "brush":
             self._mouse = pos
+            if self._panning is not None and e.buttons() & Qt.RightButton:
+                self.pan_by(pos - self._panning)
+                self._panning = pos
+                return
             self.setCursor(Qt.CrossCursor)
             if e.buttons() & Qt.LeftButton and not self.peek:
                 self._paint(pos, False)
@@ -706,13 +757,20 @@ class Canvas(QWidget):
             self._drag_crop(pos)
 
     def mouseReleaseEvent(self, e):
-        self._grab = None
+        self._grab = self._panning = None
         if self.mode == "move":
             self.setCursor(Qt.OpenHandCursor)
+        elif self.mode == "brush":
+            self.setCursor(Qt.CrossCursor)
 
     def wheelEvent(self, e):
         if self.mode == "move" and not self.busy:
             self.wheeled.emit(e.angleDelta().y() / 120)
+        elif self.mode == "brush" and not self.busy:
+            self.zoom_at(e.position(), e.angleDelta().y() / 120)
+
+    def contextMenuEvent(self, e):
+        e.accept()                                   # right button is for moving, no menu
 
     def _drag_crop(self, pos: QPointF):
         b = self._fit(self.image)
@@ -1393,9 +1451,9 @@ class MainWindow(QWidget):
         kl.addWidget(self.crop_pages, 1)
 
         # brush: hand fixes to the cut-out
-        brush = QWidget()
+        brush = QWidget(objectName="page")
         bl = QVBoxLayout(brush)
-        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setContentsMargins(0, 0, 8, 0)
         bl.setSpacing(8)
         bl.addWidget(section("FIX THE OUTLINE OF THE PERSON"))
         modes = QHBoxLayout()
@@ -1417,6 +1475,9 @@ class MainWindow(QWidget):
         bl.addWidget(QLabel("Red parts are not part of the person. Paint with Erase to take "
                             "away a part, or with Restore to bring a part back. Ctrl+Z undoes "
                             "the last stroke.", objectName="hint", wordWrap=True))
+        bl.addWidget(QLabel("To fix small parts like hair, scroll on the photo to zoom in, and "
+                            "drag with the right mouse button to move around.",
+                            objectName="hint", wordWrap=True))
         fix = QHBoxLayout()
         self.undo_btn = tool_button("Undo", "rot_left", a)
         self.undo_btn.clicked.connect(self.undo_stroke)
@@ -1425,6 +1486,9 @@ class MainWindow(QWidget):
         fix.addWidget(self.undo_btn)
         fix.addWidget(self.clear_strokes_btn)
         bl.addLayout(fix)
+        whole = tool_button("Show whole photo", "target", a)
+        whole.clicked.connect(lambda: self.view.reset_zoom())   # view is built later
+        bl.addWidget(whole)
         bl.addStretch()
         QShortcut(QKeySequence.Undo, self, activated=self.undo_stroke)
 
@@ -1437,7 +1501,7 @@ class MainWindow(QWidget):
             area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             return area
 
-        for w in (scrolled(adjust), brush, scrolled(colors), *fx_pages, crop):
+        for w in (scrolled(adjust), scrolled(brush), scrolled(colors), *fx_pages, crop):
             self.tool_pages.addWidget(w)
 
         self.compare_btn = tool_button("Hold to see the original photo", "eye", a)

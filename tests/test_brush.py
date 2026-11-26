@@ -96,3 +96,42 @@ def test_window_brush_paints_undoes_and_saves(jpegs, tiny_model):
     wait_idle(app, w)
     assert len(list(out.iterdir())) == 1
     w.close()
+
+
+def test_brush_view_zooms_around_the_mouse_and_moves():
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QColor, QPixmap
+    from PySide6.QtWidgets import QApplication
+    from bgreplacer.app import DARK, Canvas
+
+    app = QApplication.instance() or QApplication([])
+    v = Canvas(DARK)
+    v.resize(632, 432)                                  # fitted image area: 600 x 400
+    pm = QPixmap(300, 200)
+    pm.fill(QColor("red"))
+    v.set_image(pm, "brush")
+    base = v._fit(pm)
+    assert (base.width(), base.height()) == (600, 400)
+    got = []
+    v.painted.connect(lambda x, y, new: got.append((x, y)))
+
+    mouse = QPointF(base.left() + 150, base.top() + 100)  # a quarter in from the top left
+    v.zoom_at(mouse, 4)                                 # 1.25 ** 4 = 2.44x
+    assert abs(v.zoom - 1.25 ** 4) < 1e-9
+    v._paint(mouse, True)
+    assert abs(got[-1][0] - 0.25) < 1e-6 and abs(got[-1][1] - 0.25) < 1e-6   # same point
+    r = v._fit(pm)
+    assert r.width() > 1400 and r.contains(base)        # still covers the whole area
+
+    v.pan_by(QPointF(10_000, 0))                        # can't drag past the edge
+    assert abs(v._fit(pm).left() - base.left()) < 1e-6
+    v.zoom_at(mouse, 100)
+    assert v.zoom == v.MAX_ZOOM
+    v.reset_zoom()
+    assert v.zoom == 1.0 and v._fit(pm) == base
+    v.zoom_at(mouse, 2)
+    v.set_image(pm, "move")                             # other tabs never zoom
+    assert v.zoom == 1.0 and v._fit(pm) == base
+    v.zoom_at(mouse, -3)
+    assert v.zoom == 1.0
+    app.processEvents()
