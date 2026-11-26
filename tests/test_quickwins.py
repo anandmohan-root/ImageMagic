@@ -83,12 +83,12 @@ def test_window_fill_focus_and_png(jpegs, tiny_model):
     wait_idle(app, w)
 
     slider, label = w.blend_sliders["focus_dist"]
-    assert slider.isEnabled() and label.text() == "Subject"
+    assert slider.isEnabled() and label.text() == "Person"
     assert slider.value() == round((1 - w.prep.depth_focus) * 100)
     slider.setValue(80)
     assert w.edit.focus_dist == 80 and label.text() == "80"
     w.reset_fx("blur")
-    assert w.edit.focus_dist == -1 and w.blend_sliders["focus_dist"][1].text() == "Subject"
+    assert w.edit.focus_dist == -1 and w.blend_sliders["focus_dist"][1].text() == "Person"
 
     assert w.fill_group.buttons()[0].text() == "Photo"
     w.set_fill("gradient")
@@ -104,3 +104,25 @@ def test_window_fill_focus_and_png(jpegs, tiny_model):
     names = sorted(f.name for f in out.iterdir())
     assert names == [f"{main.stem}_bg-replaced.jpg", f"{main.stem}_cutout.png"]
     w.close()
+
+
+def test_more_options_start_closed_and_open_on_click():
+    from PySide6.QtWidgets import QApplication
+    from bgreplacer.app import FX, FX_MAIN, MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    w = MainWindow()
+    assert len(w.more_toggles) == len(FX) + 1                     # Edges, Blur, Style, Collage
+    for tab, sliders in FX.items():
+        main = [k for k, *_ in sliders[:FX_MAIN[tab]]]
+        extra = [k for k, *_ in sliders[FX_MAIN[tab]:]]
+        assert all(not w.blend_sliders[k][0].parent().isHidden() for k in main)
+        assert all(w.blend_sliders[k][0].parent().isHidden() for k in extra)
+    toggle = w.more_toggles[0]
+    toggle.click()
+    assert not w.blend_sliders["shift"][0].parent().isHidden()
+    assert toggle.text().startswith("Fewer")
+    toggle.click()
+    assert w.blend_sliders["shift"][0].parent().isHidden()
+    w.close()
+    app.processEvents()

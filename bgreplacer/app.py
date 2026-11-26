@@ -515,7 +515,7 @@ class Canvas(QWidget):
             self._chip(p, "After", r.topRight() + QPointF(-12, 12), left=False)
             self._handle(p, r)
         elif self.mode == "view" and self.after is not None:
-            self._chip(p, "Saved result", r.topLeft() + QPointF(12, 12), left=True)
+            self._chip(p, "Saved picture", r.topLeft() + QPointF(12, 12), left=True)
         elif self.peek:
             self._chip(p, "Original", r.topLeft() + QPointF(12, 12), left=True)
         elif self.mode == "crop":
@@ -956,44 +956,53 @@ def swatch(rgb: tuple, border: str, dpr: float = 2.0) -> QPixmap:
 
 
 COLLAGE_PREVIEW = 1200            # long side of the live preview and its photo copies
-COLLAGE_SLIDERS = [("spacing", "SPACING"), ("margin", "OUTER MARGIN"), ("corners", "CORNER ROUNDING")]
+COLLAGE_SLIDERS = [("spacing", "GAP BETWEEN PHOTOS"), ("margin", "BORDER"),
+                   ("corners", "ROUND CORNERS")]
 COLLAGE_BGS = [("White", (255, 255, 255)), ("Cream", (245, 239, 226)), ("Grey", (128, 128, 128)),
                ("Black", (0, 0, 0)), ("Navy", (28, 37, 65))]
-COLLAGE_SIZES = [("3000 px", 3000), ("4000 px", 4000)]
+COLLAGE_SIZES = [("Normal", 3000), ("Large (for print)", 4000)]
 TITLE_POSITIONS = [("Top", "top"), ("Bottom", "bottom"), ("Over photos", "over")]
 TITLE_COLORS = [("Auto", "auto"), ("Black", "black"), ("White", "white"), ("Gold", "gold")]
 
 
 # ------------------------------------------------------------------ window
 
-TOOLS = [("adjust", "Adjust"), ("brush", "Brush"), ("colors", "Colors"), ("blend", "Blend"), ("blur", "Blur"),
-         ("looks", "Looks"), ("crop", "Crop")]
+TOOLS = [("adjust", "Adjust"), ("brush", "Outline"), ("colors", "Colours"), ("blend", "Edges"),
+         ("blur", "Blur"), ("looks", "Style"), ("crop", "Crop")]
 # effect sliders per tab: (Edit field, label, min, max)
+# Each tab shows its first FX_MAIN[tab] sliders; the rest sit under "More options".
 FX = {
-    "blend": [("feather", "EDGE SOFTNESS", 0, 100), ("shift", "EDGE SHIFT", -100, 100),
-              ("wrap", "LIGHT WRAP", 0, 100), ("shadow", "SHADOW", 0, 100),
-              ("shadow_dir", "SHADOW DIRECTION", -100, 100),
+    "blend": [("feather", "SOFT EDGES", 0, 100), ("shadow", "SHADOW", 0, 100),
+              ("shift", "OUTLINE SIZE", -100, 100), ("wrap", "EDGE LIGHT", 0, 100),
+              ("shadow_dir", "SHADOW SIDE", -100, 100),
               ("shadow_soft", "SHADOW SOFTNESS", 0, 100)],
-    "blur": [("blur", "BACKGROUND BLUR", 0, 100), ("depth", "DEPTH BLUR", 0, 100),
-             ("focus_dist", "FOCUS DISTANCE", 0, 100), ("falloff", "FOCUS FALLOFF", 0, 100),
-             ("focus", "FOCUS LINE", 0, 100), ("glow", "HIGHLIGHT GLOW", 0, 100)],
-    "looks": [("match", "MATCH LIGHTING", 0, 100), ("vignette", "VIGNETTE", 0, 100),
-              ("grain", "GRAIN", 0, 100)],
+    "blur": [("blur", "BLUR THE BACKGROUND", 0, 100), ("depth", "BLUR BY DISTANCE", 0, 100),
+             ("focus_dist", "WHAT STAYS SHARP", 0, 100),
+             ("falloff", "BLUR TOWARDS TOP OR BOTTOM", 0, 100),
+             ("focus", "SHARP LINE", 0, 100), ("glow", "GLOW OF BRIGHT LIGHTS", 0, 100)],
+    "looks": [("match", "MATCH THE LIGHT", 0, 100), ("vignette", "DARKER CORNERS", 0, 100),
+              ("grain", "FILM TEXTURE", 0, 100)],
 }
+FX_MAIN = {"blend": 2, "blur": 2, "looks": 1}
 FX_HINTS = {
-    "shift": "Left removes a halo of the old background; right brings back lost detail.",
-    "depth": "Blur grows with real distance from the subject. Works only when the photo "
-             "keeps its own background.",
-    "focus_dist": "Which distance stays sharp with Depth blur: left = near, right = far. "
-                  "It starts at the subject's distance.",
-    "focus": "Falloff adds blur away from the focus line: 0 = top of the picture, "
-             "100 = bottom.",
-    "match": "Pulls the subject's brightness and colour towards the background's.",
-    "grain": "Fine film grain over the whole picture, so both layers share one texture.",
+    "feather": "Makes the outline of the person softer, so it blends in.",
+    "shadow": "Adds a soft shadow of the person on the background behind them.",
+    "shift": "Left makes the outline smaller and removes leftover old background. Right "
+             "makes it bigger and brings back lost hair.",
+    "wrap": "Lets a little light from the background fall on the person's edges.",
+    "blur": "Like a camera with a big lens: the background goes soft, the person stays sharp.",
+    "depth": "Far things get more blur, like a real camera. Works only when you keep the "
+             "photo's own background.",
+    "focus_dist": "For Blur by distance. Left keeps near things sharp, right keeps far "
+                  "things sharp. It starts at the person.",
+    "focus": "For Blur towards top or bottom: 0 = top of the picture, 100 = bottom.",
+    "match": "Makes the person's brightness and colour closer to the background's.",
+    "grain": "Fine film grain over the whole picture, so it looks like one photo.",
 }
 FX_CHIPS = {   # tab -> (Edit field, section label, after which slider, options, columns)
-    "blur": ("bokeh", "BOKEH SHAPE", "focus", [("round", "Round"), ("hex", "Hexagon")], 2),
-    "looks": ("look", "LOOK", "match", [("none", "None"), ("warm", "Warm"), ("cool", "Cool"),
+    "blur": ("bokeh", "SHAPE OF BLURRED LIGHTS", "focus",
+             [("round", "Round"), ("hex", "Hexagon")], 2),
+    "looks": ("look", "COLOUR STYLE", "match", [("none", "None"), ("warm", "Warm"), ("cool", "Cool"),
                                         ("golden", "Golden"), ("film", "Film"), ("bw", "B&&W")], 3),
 }
 SIGNED = {"shift", "shadow_dir"}
@@ -1040,6 +1049,7 @@ class MainWindow(QWidget):
         self.aspect = None
         self.editing = False
         self.render_timer = QTimer(self, singleShot=True, interval=0, timeout=self.render_now)
+        self.more_toggles = []            # every "More options" link
         self.photos = []                  # collage: (path, preview copy) per photo
         self.collage = collage.Collage(collage.LAYOUTS[2][0])
         self.collage_px = 3000            # long side of the saved collage
@@ -1116,7 +1126,7 @@ class MainWindow(QWidget):
     # ---------------------------------------------------------- page builders
     def _setup_page(self) -> QWidget:
         c = self.c
-        self.main_card = PickCard("file", "photo", "Main photo", "Choose or drop a JPEG", c)
+        self.main_card = PickCard("file", "photo", "Main photo", "Choose or drop a JPEG photo", c)
         self.bg_card = PickCard("file", "landscape", "New background",
                                 "Optional · leave empty to keep the original", c, optional=True)
         self.out_card = PickCard("folder", "folder", "Save to", "Choose a folder", c)
@@ -1179,7 +1189,7 @@ class MainWindow(QWidget):
         al = QVBoxLayout(adjust)
         al.setContentsMargins(0, 0, 0, 0)
         al.setSpacing(8)
-        al.addWidget(section("ROTATE PHOTO"))
+        al.addWidget(section("TURN THE WHOLE PHOTO"))
         rot = QHBoxLayout()
         rl, rr = tool_button("Left", "rot_left", a), tool_button("Right", "rot_right", a)
         rl.clicked.connect(lambda: self.rotate(-1))
@@ -1188,11 +1198,11 @@ class MainWindow(QWidget):
         rot.addWidget(rr)
         al.addLayout(rot)
         al.addSpacing(6)
-        self.tilt, self.tilt_val = self._slider(al, "TILT", -450, 450, 0, self.on_tilt)
-        self.size, self.size_val = self._slider(al, "SUBJECT SIZE", 10, 400, 100, self.on_size)
+        self.tilt, self.tilt_val = self._slider(al, "TILT THE PERSON", -450, 450, 0, self.on_tilt)
+        self.size, self.size_val = self._slider(al, "PERSON SIZE", 10, 400, 100, self.on_size)
         al.addSpacing(6)
         al.addWidget(section("POSITION"))
-        al.addWidget(QLabel("Drag the subject on the preview. Scroll to resize.",
+        al.addWidget(QLabel("Drag the person on the preview to move them. Scroll to make them bigger or smaller.",
                             objectName="hint", wordWrap=True))
         pos = QHBoxLayout()
         center, reset = tool_button("Center", "target", a), tool_button("Reset all", "reset", a)
@@ -1208,11 +1218,11 @@ class MainWindow(QWidget):
         sl = QVBoxLayout(src)
         sl.setContentsMargins(0, 0, 0, 0)
         sl.setSpacing(8)
-        sl.addWidget(section("CROP MAIN PHOTO"))
+        sl.addWidget(section("TRIM THE ORIGINAL PHOTO"))
         sl.addWidget(QLabel("Trim the original photo, for example to remove an object at the "
-                            "edge. Drag the corners or edges on the preview. The result frame "
-                            "follows this crop.", objectName="hint", wordWrap=True))
-        b = tool_button("Reset photo crop", "reset", a)
+                            "edge. Drag the corners or edges on the preview. The final picture "
+                            "follows this trim.", objectName="hint", wordWrap=True))
+        b = tool_button("Undo the trim", "reset", a)
         b.clicked.connect(lambda: self.set_edit(src_crop=(0.0, 0.0, 1.0, 1.0)))
         sl.addWidget(b)
         sl.addStretch()
@@ -1222,7 +1232,7 @@ class MainWindow(QWidget):
         ol = QVBoxLayout(out)
         ol.setContentsMargins(0, 0, 0, 0)
         ol.setSpacing(8)
-        ol.addWidget(section("ASPECT RATIO"))
+        ol.addWidget(section("PICTURE SHAPE"))
         grid = QGridLayout()
         grid.setSpacing(8)
         self.aspect_group = QButtonGroup(self)
@@ -1238,7 +1248,7 @@ class MainWindow(QWidget):
         ol.addLayout(grid)
         ol.addWidget(QLabel("Drag the corners or the frame on the preview.",
                             objectName="hint", wordWrap=True))
-        b = tool_button("Reset result crop", "reset", a)
+        b = tool_button("Undo the crop", "reset", a)
         b.clicked.connect(self.reset_out_crop)
         ol.addWidget(b)
         ol.addStretch()
@@ -1252,7 +1262,7 @@ class MainWindow(QWidget):
         fills = QHBoxLayout()
         fills.setSpacing(8)
         self.fill_group = QButtonGroup(self)
-        for key, text in (("none", "Photo"), ("color", "Colour"), ("gradient", "Gradient")):
+        for key, text in (("none", "Photo"), ("color", "Colour"), ("gradient", "Colour fade")):
             chip = QPushButton(text, objectName="chip", checkable=True)
             chip.setCursor(Qt.PointingHandCursor)
             chip.setProperty("fill", key)
@@ -1271,11 +1281,11 @@ class MainWindow(QWidget):
             self.fill_buttons.append(b)
         cl.addLayout(picks)
         cl.addSpacing(6)
-        cl.addWidget(section("APPLY TO"))
+        cl.addWidget(section("CHANGE THE COLOURS OF"))
         targets = QHBoxLayout()
         targets.setSpacing(8)
         self.tone_group = QButtonGroup(self)
-        for key, text in (("subj", "Subject"), ("bg", "Background")):
+        for key, text in (("subj", "Person"), ("bg", "Background")):
             chip = QPushButton(text, objectName="chip", checkable=True)
             chip.setCursor(Qt.PointingHandCursor)
             chip.setProperty("target", key)
@@ -1289,12 +1299,12 @@ class MainWindow(QWidget):
             self._slider(cl, label, -100, 100, 0, lambda v, i=i: self.on_tone(i, v))
             for i, label in enumerate(("BRIGHTNESS", "CONTRAST", "SATURATION"))]
         cl.addSpacing(6)
-        b = tool_button("Reset colors", "reset", a)
+        b = tool_button("Reset colours", "reset", a)
         b.clicked.connect(self.reset_tone)
         cl.addWidget(b)
         cl.addStretch()
 
-        # effect pages (Blend, Blur, Looks) are generated from FX / FX_CHIPS
+        # effect pages (Edges, Blur, Style) are generated from FX / FX_CHIPS / FX_MAIN
         self.blend_sliders = {}           # every effect slider, by Edit field
         self.chip_groups = {}             # Edit field -> QButtonGroup
         defaults = pipeline.Edit()
@@ -1304,16 +1314,19 @@ class MainWindow(QWidget):
             pl = QVBoxLayout(page)
             pl.setContentsMargins(0, 0, 8, 0)
             pl.setSpacing(8)
-            for key, label, lo, hi in sliders:
+            lay = pl
+            for i, (key, label, lo, hi) in enumerate(sliders):
+                if i == FX_MAIN[tab]:
+                    lay = self._more(pl)
                 self.blend_sliders[key] = self._slider(
-                    pl, label, lo, hi, getattr(defaults, key),
+                    lay, label, lo, hi, getattr(defaults, key),
                     lambda v, k=key: self.set_edit(**{k: v}))
                 if key in FX_HINTS:
-                    pl.addWidget(QLabel(FX_HINTS[key], objectName="hint", wordWrap=True))
+                    lay.addWidget(QLabel(FX_HINTS[key], objectName="hint", wordWrap=True))
                 chips = FX_CHIPS.get(tab)
                 if chips and chips[2] == key:
                     field, title, _, options, cols = chips
-                    pl.addWidget(section(title))
+                    lay.addWidget(section(title))
                     grid = QGridLayout()
                     grid.setSpacing(8)
                     group = self.chip_groups[field] = QButtonGroup(self)
@@ -1326,9 +1339,9 @@ class MainWindow(QWidget):
                         grid.addWidget(chip, i // cols, i % cols)
                     group.buttonClicked.connect(
                         lambda btn, f=field: self.set_edit(**{f: btn.property("value")}))
-                    pl.addLayout(grid)
+                    lay.addLayout(grid)
             pl.addSpacing(6)
-            b = tool_button(f"Reset {tab}", "reset", a)
+            b = tool_button(f"Reset {dict(TOOLS)[tab].lower()}", "reset", a)
             b.clicked.connect(lambda _=False, t=tab: self.reset_fx(t))
             pl.addWidget(b)
             pl.addStretch()
@@ -1344,11 +1357,11 @@ class MainWindow(QWidget):
         kl = QVBoxLayout(crop)
         kl.setContentsMargins(0, 0, 0, 0)
         kl.setSpacing(8)
-        kl.addWidget(section("CROP WHAT"))
+        kl.addWidget(section("WHAT TO CROP"))
         which = QHBoxLayout()
         which.setSpacing(8)
         self.crop_group = QButtonGroup(self)
-        for key, text in (("out", "Result"), ("src", "Main photo")):
+        for key, text in (("out", "Final picture"), ("src", "Original photo")):
             chip = QPushButton(text, objectName="chip", checkable=True)
             chip.setCursor(Qt.PointingHandCursor)
             chip.setProperty("target", key)
@@ -1368,7 +1381,7 @@ class MainWindow(QWidget):
         bl = QVBoxLayout(brush)
         bl.setContentsMargins(0, 0, 0, 0)
         bl.setSpacing(8)
-        bl.addWidget(section("FIX THE CUT-OUT"))
+        bl.addWidget(section("FIX THE OUTLINE OF THE PERSON"))
         modes = QHBoxLayout()
         modes.setSpacing(8)
         self.brush_group = QButtonGroup(self)
@@ -1385,8 +1398,8 @@ class MainWindow(QWidget):
         bl.addSpacing(6)
         self.brush_size, self.brush_size_val = self._slider(bl, "BRUSH SIZE", 1, 100, 30,
                                                             self.on_brush_size)
-        bl.addWidget(QLabel("Paint on the photo. Red parts are left out of the cut-out. Erase "
-                            "removes, Restore brings parts of the photo back. Ctrl+Z undoes "
+        bl.addWidget(QLabel("Red parts are not part of the person. Paint with Erase to take "
+                            "away a part, or with Restore to bring a part back. Ctrl+Z undoes "
                             "the last stroke.", objectName="hint", wordWrap=True))
         fix = QHBoxLayout()
         self.undo_btn = tool_button("Undo", "rot_left", a)
@@ -1408,11 +1421,11 @@ class MainWindow(QWidget):
         for w in (adjust, brush, colors_area, *fx_pages, crop):
             self.tool_pages.addWidget(w)
 
-        self.compare_btn = tool_button("Hold to see original", "eye", a)
+        self.compare_btn = tool_button("Hold to see the original photo", "eye", a)
         self.compare_btn.pressed.connect(lambda: self.peek(True))
         self.compare_btn.released.connect(lambda: self.peek(False))
-        self.png_btn = tool_button("Save cut-out as PNG", "drop", a)
-        self.png_btn.setToolTip("Only the subject, with your edits, on a transparent background.")
+        self.png_btn = tool_button("Save the person only (no background)", "drop", a)
+        self.png_btn.setToolTip("Saves a PNG picture of the person with your changes, with a see-through background.")
         self.png_btn.clicked.connect(self.save_png)
 
         self.discard_btn = QPushButton("  Discard", objectName="secondary")
@@ -1441,6 +1454,22 @@ class MainWindow(QWidget):
         lay.addLayout(actions)
         self.edit_page = page
         return page
+
+    def _more(self, lay) -> QVBoxLayout:
+        """A "More options" link that opens a hidden group; returns its layout."""
+        box = QWidget(objectName="page")
+        inner = QVBoxLayout(box)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.setSpacing(8)
+        box.hide()
+        toggle = QPushButton("More options  ▾", objectName="link", checkable=True)
+        toggle.setCursor(Qt.PointingHandCursor)
+        toggle.toggled.connect(lambda on: (box.setVisible(on), toggle.setText(
+            "Fewer options  ▴" if on else "More options  ▾")))
+        lay.addWidget(toggle, 0, Qt.AlignLeft)
+        lay.addWidget(box)
+        self.more_toggles.append(toggle)
+        return inner
 
     def _chips(self, lay, options, cols, slot, checked) -> QButtonGroup:
         """Grid of checkable chips; options are (text, value, icon or None)."""
@@ -1477,8 +1506,8 @@ class MainWindow(QWidget):
         row.addWidget(add)
         row.addWidget(clear)
         pl.addLayout(row)
-        pl.addWidget(QLabel("On the preview: drag a photo to move it in its cell, scroll to "
-                            "zoom, or drag it onto another cell to swap the two.",
+        pl.addWidget(QLabel("On the preview: drag a photo to choose which part shows, scroll "
+                            "to zoom in, or drag it onto another photo to swap them.",
                             objectName="hint", wordWrap=True))
         pl.addSpacing(6)
         pl.addWidget(section("LAYOUT"))
@@ -1488,8 +1517,9 @@ class MainWindow(QWidget):
         self.layout_group.buttonClicked.connect(
             lambda b: self.set_collage(layout=b.property("value"), views=[]))
         pl.addLayout(self.layout_grid)
-        self.free_hint = QLabel("Free: drag to move a photo, scroll to resize it, Ctrl + scroll "
-                                "to rotate it. Clicking a photo brings it to the front.",
+        self.free_hint = QLabel("Free: drag a photo to move it, scroll to make it bigger or "
+                                "smaller, hold Ctrl and scroll to turn it. Click a photo to "
+                                "bring it to the front.",
                                 objectName="hint", wordWrap=True)
         self.free_reset = tool_button("Reset positions", "reset", a)
         self.free_reset.clicked.connect(
@@ -1497,7 +1527,7 @@ class MainWindow(QWidget):
         pl.addWidget(self.free_hint)
         pl.addWidget(self.free_reset)
         pl.addSpacing(6)
-        pl.addWidget(section("SHAPE"))
+        pl.addWidget(section("PICTURE SHAPE"))
         shapes = [(n, v, None) for n, v in ASPECTS if isinstance(v, float)]
         self.shape_group = self._chips(pl, shapes, 4, lambda v: self.set_collage(aspect=v), d.aspect)
         pl.addSpacing(6)
@@ -1517,41 +1547,44 @@ class MainWindow(QWidget):
         pl.addWidget(self.title_edit)
         self.title_pos_group = self._chips(pl, [(t, v, None) for t, v in TITLE_POSITIONS], 3,
                                            lambda v: self.set_collage(title_pos=v), d.title_pos)
-        pl.addWidget(section("TITLE COLOUR"))
-        colors = [(t, v, QIcon(swatch(collage.TEXT_COLORS[v], c["border"]))
-                   if collage.TEXT_COLORS[v] else None) for t, v in TITLE_COLORS]
-        self.title_color_group = self._chips(pl, colors, 4,
-                                             lambda v: self.set_collage(text_color=v), d.text_color)
         pl.addSpacing(6)
         pl.addWidget(section("EACH PHOTO"))
-        pl.addWidget(QLabel("A frame shape and an optional caption for each photo. Rectangles "
-                            "use Corner rounding; in other shapes the caption goes below.",
+        pl.addWidget(QLabel("Choose a frame shape and type a caption (optional) for each photo. "
+                            "In a circle, heart, hexagon or star, the caption goes under it.",
                             objectName="hint", wordWrap=True))
         self.caption_host = QWidget(objectName="page")
         QVBoxLayout(self.caption_host).setContentsMargins(0, 0, 0, 0)
         self.caption_host.layout().setSpacing(6)
         pl.addWidget(self.caption_host)
         pl.addSpacing(6)
-        pl.addWidget(section("FONT"))
-        self.font_group = self._chips(pl, [(n, n, None) for n in collage.FONTS], 2,
+        more = self._more(pl)
+        more.addWidget(section("TITLE COLOUR"))
+        colors = [(t, v, QIcon(swatch(collage.TEXT_COLORS[v], c["border"]))
+                   if collage.TEXT_COLORS[v] else None) for t, v in TITLE_COLORS]
+        self.title_color_group = self._chips(more, colors, 4,
+                                             lambda v: self.set_collage(text_color=v), d.text_color)
+        more.addSpacing(6)
+        more.addWidget(section("LETTER STYLE"))
+        self.font_group = self._chips(more, [(n, n, None) for n in collage.FONTS], 2,
                                       lambda v: self.set_collage(font=v), d.font)
         for chip in self.font_group.buttons():         # each chip shows its own font
             f = QFont(chip.property("value"))
             f.setPointSizeF(10)
             chip.setFont(f)
         self.collage_sliders["text_size"] = self._slider(
-            pl, "TEXT SIZE", 0, 100, d.text_size, lambda v: self.set_collage(text_size=v))
-        pl.addSpacing(6)
-        pl.addWidget(section("LOOK"))
+            more, "TEXT SIZE", 0, 100, d.text_size, lambda v: self.set_collage(text_size=v))
+        more.addSpacing(6)
+        more.addWidget(section("COLOUR STYLE"))
         looks = [(t, v, None) for v, t in FX_CHIPS["looks"][3]]
-        self.collage_look = self._chips(pl, looks, 3, lambda v: self.set_collage(look=v), d.look)
-        for key, label in (("vignette", "VIGNETTE"), ("grain", "GRAIN")):
+        self.collage_look = self._chips(more, looks, 3, lambda v: self.set_collage(look=v), d.look)
+        for key, label in (("vignette", "DARKER CORNERS"), ("grain", "FILM TEXTURE")):
             self.collage_sliders[key] = self._slider(
-                pl, label, 0, 100, getattr(d, key), lambda v, k=key: self.set_collage(**{k: v}))
-        pl.addSpacing(6)
-        pl.addWidget(section("SAVED SIZE"))
-        self.size_group = self._chips(pl, [(t, v, None) for t, v in COLLAGE_SIZES], 2,
+                more, label, 0, 100, getattr(d, key), lambda v, k=key: self.set_collage(**{k: v}))
+        more.addSpacing(6)
+        more.addWidget(section("PICTURE SIZE"))
+        self.size_group = self._chips(more, [(t, v, None) for t, v in COLLAGE_SIZES], 2,
                                       self.set_collage_px, self.collage_px)
+        pl.addSpacing(6)
         self.collage_out = QLabel(objectName="hint", wordWrap=True)
         pl.addWidget(self.collage_out)
         change = QPushButton("Change folder", objectName="link")
@@ -1633,7 +1666,7 @@ class MainWindow(QWidget):
             v = slider.value()
             label.setText(f"{v:+d}" if (key in SIGNED and v) else str(v))
         if self.edit.focus_dist < 0:
-            self.blend_sliders["focus_dist"][1].setText("Subject")
+            self.blend_sliders["focus_dist"][1].setText("Person")
         n = len(self.photos)
         self.collage_save.setEnabled(n >= collage.MIN_PHOTOS and bool(self.out_card.path)
                                      and not busy)
@@ -1706,9 +1739,9 @@ class MainWindow(QWidget):
 
     # ---------------------------------------------------------- background jobs
     FRIENDLY = {"Loading model": "Warming up…", "Loading images": "Opening photos…",
-                "Segmenting": "Finding the subject…", "Refining": "Refining edges…",
-                "Preparing": "Opening editor…", "Filling": "Filling in the background…", "Estimating": "Measuring depth…",
-                "Tracing": "Tracing fine hair…", "Rendering": "Rendering full size…",
+                "Segmenting": "Finding the person…", "Refining": "Cleaning the edges…",
+                "Preparing": "Opening editor…", "Filling": "Filling in the background…", "Estimating": "Measuring distances…",
+                "Tracing": "Tracing fine hair…", "Rendering": "Making the full-size picture…",
                 "Saving": "Saving…"}
 
     def run_job(self, fn, on_done, busy_text: str):
@@ -1847,7 +1880,7 @@ class MainWindow(QWidget):
     def update_size_label(self):
         if self.prep is not None and self.editing:
             w, h = self.prep.output_size(self.edit)
-            self.set_status(f"Output {w} × {h} px. Nothing is saved until you press Save.")
+            self.set_status(f"Picture size {w} × {h} pixels. Nothing is saved until you press Save.")
 
     # editor actions
     def rotate(self, k: int):
@@ -2066,7 +2099,7 @@ class MainWindow(QWidget):
         self.last_output = out
         self.view.set_busy(False)
         self.animate_bar(100)
-        self.set_status(f"✓  Saved cut-out as {Path(out).name}", "ok")
+        self.set_status(f"✓  Saved the person only as {Path(out).name}", "ok")
         self.reveal.show()
 
     def on_saved(self, out: str):
@@ -2252,7 +2285,8 @@ class MainWindow(QWidget):
                                            c.layout == collage.FREE)
             w, h = collage.canvas_size(self.collage.aspect, self.collage_px)
             if self.collage_dirty:
-                self.set_status(f"Collage {w} × {h} px. Nothing is saved until you press Save.")
+                self.set_status(f"Collage size {w} × {h} pixels. Nothing is saved until "
+                                "you press Save.")
         self.refresh()
 
     def set_place(self, cell: int, change):

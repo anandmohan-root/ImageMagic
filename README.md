@@ -6,47 +6,38 @@ ImageMagic is an offline Windows photo editor (the project folder and code are s
 - **Output folder:** once you choose a folder, it stays the default for every photo until you close the app. Until then, it follows each photo's own folder.
 - **One cut-out, tuned for hair.** Every photo gets the same three-step cut-out: a general model finds the subject, a matting model then looks only at the subject's bounding box and adds soft hair edges, and a colour step opens the gaps between hair strands so the new background shows through them. There is no quality switch to choose.
 
-Editor tools:
+Editor tools. Each tab shows the one or two controls most people need first; the rest are under **More options**, which is closed until you click it. All names use plain words:
 
-- **Adjust:** rotate the photo left or right in 90° steps, tilt the subject ±45°, set the subject's size (10–400%, or scroll the mouse wheel), and drag the subject to move it. **Center** puts the subject in the middle, and **Reset all** undoes every change.
-- **Brush:** fix the cut-out by hand. The preview shows the photo with the parts left out of the cut-out dimmed and tinted red. Choose **Erase** to remove parts (for example a piece of the old background the model kept) or **Restore** to bring parts of the photo back (for example an ear the model missed), set **Brush size**, and paint. The brush has a soft edge. **Undo** (or Ctrl+Z) removes the last stroke and **Clear all** removes every stroke. Strokes stay on the right part of the photo when you rotate or crop it, and every other tool, the saved picture and the PNG use the fixed cut-out. Restored parts use the photo's own colours.
-- **Colors:** **Background** chooses what is behind the subject: **Photo** (or **New image**, if you picked one), a plain **Colour**, or a top-to-bottom **Gradient** of two colours. Click a colour button to pick its colour. Saving with a colour or gradient uses the `_bg-replaced` name.
-- **Colors** also has brightness, contrast and saturation (−100 to +100), set separately for the **Subject** and the **Background**, whether new or the photo's own. Use them to match the person's lighting to the scene.
-- **Blend:** controls how the subject merges with the background.
-  - **Edge softness** feathers the outline.
-  - **Edge shift** moves the outline: left shrinks it to remove a halo of the old background, right grows it to bring back lost detail.
-  - **Light wrap** lets the background's light spill slightly onto the subject's edges.
-  - **Shadow** adds a soft shadow of the subject on the background, with **direction** (left or right) and **softness**. It suits a subject near a wall or backdrop; it is not a ground shadow under the feet.
-- **Blur:** DSLR-style lens blur of the background; the subject stays sharp.
-  - **Background blur** sets the overall strength.
-  - **Depth blur** uses a depth model (Depth Anything V2 Small) to measure distance in the photo: things at the subject's distance stay sharp, and blur grows the farther away (or nearer) they are, as with a real lens. It works only when the photo keeps its own background.
-  - **Focus distance** chooses which distance stays sharp with Depth blur: left is near, right is far. It starts at the subject's distance and shows **Subject** until you move it. The subject itself always stays sharp.
-  - **Focus falloff** adds blur that grows with distance from the **focus line** (0 = top of the picture, 100 = bottom). It imitates depth of field on a flat background.
-  - **Bokeh shape** makes out-of-focus lights round or hexagonal, and **Highlight glow** sets how strongly they bloom.
-- **Looks:** finishing for the whole picture, so subject and background read as one photo.
-  - **Match lighting** pulls the subject's brightness, contrast and colour cast part of the way towards the background's.
-  - **Look** applies one colour grade: Warm, Cool, Golden, Film or B&W.
-  - **Vignette** darkens the corners, and **Grain** adds fine film grain.
-- **Crop:** choose **Result** to crop the finished picture freely or to Original, 1:1, 4:5, 3:2 or 16:9. Choose **Main photo** to trim the original photo first, for example to remove an object at the edge; the result frame follows this crop.
-- **Hold to see original:** press and hold to compare with the original photo.
-- **Save cut-out as PNG** writes only the subject, with your rotation, tilt, size, position, edges, subject colours, look and result crop, on a transparent background, as `<main-name>_cutout.png`. The editor stays open. It never overwrites a file.
-- **Save** renders the result at full resolution and writes it. **Discard** writes nothing. Clicking the action button again with the same photos reopens the editor instantly, without cutting the subject out again.
-- **Start new:** appears after Save or Discard. It clears the photo, the background, the cut-out choice and all edits, so the app is as it was when it opened. Only the output folder is kept.
+- **Adjust:** **Turn the whole photo** left or right in 90° steps, **Tilt the person** ±45°, set **Person size** (10–400%, or scroll the mouse wheel), and drag the person to move them. **Center** puts the person in the middle, and **Reset all** undoes every change.
+- **Outline:** fix the outline of the person by hand. The preview shows the photo with the parts that are not part of the person dimmed and tinted red. Choose **Erase** to take away a part (for example a piece of the old background) or **Restore** to bring a part back (for example an ear that was missed), set **Brush size**, and paint. The brush has a soft edge. **Undo** (or Ctrl+Z) removes the last stroke and **Clear all** removes every stroke. Strokes stay on the right part of the photo when you turn or trim it, and every other tool, the saved picture and the PNG use the fixed outline. Restored parts use the photo's own colours.
+- **Colours:** **Background** chooses what is behind the person: **Photo** (or **New image**, if you picked one), a plain **Colour**, or a **Colour fade** from one colour at the top to another at the bottom. Click a colour button to pick its colour. Saving with a colour or a fade uses the `_bg-replaced` name. **Change the colours of** **Person** or **Background** sets brightness, contrast and saturation (−100 to +100) for each one.
+- **Edges:** how the person sits on the background.
+  - Shown first: **Soft edges** makes the outline softer, and **Shadow** adds a soft shadow of the person on the background behind them. The shadow suits a person near a wall or backdrop; it is not a ground shadow under the feet.
+  - More options: **Outline size** (left makes the outline smaller and removes leftover old background, right makes it bigger and brings back lost hair), **Edge light** (a little light from the background falls on the person's edges), **Shadow side** and **Shadow softness**.
+- **Blur:** a camera-style blur of the background; the person stays sharp.
+  - Shown first: **Blur the background** sets the overall strength. **Blur by distance** uses a depth model (Depth Anything V2 Small) to measure distance in the photo, so far things get more blur, like a real camera. It works only when you keep the photo's own background.
+  - More options: **What stays sharp** (for Blur by distance: left keeps near things sharp, right keeps far things sharp; it starts at the person and shows **Person** until you move it), **Blur towards top or bottom** with its **Sharp line** (0 = top of the picture, 100 = bottom), **Shape of blurred lights** (round or hexagon) and **Glow of bright lights**.
+- **Style:** finishing for the whole picture, so person and background look like one photo.
+  - Shown first: **Match the light** makes the person's brightness and colour closer to the background's, and **Colour style** applies Warm, Cool, Golden, Film or B&W.
+  - More options: **Darker corners** and **Film texture**.
+- **Crop:** choose **Final picture** to crop it freely or to a **Picture shape** (Original, 1:1, 4:5, 3:2 or 16:9). Choose **Original photo** to trim the photo first, for example to remove an object at the edge; the final picture follows this trim.
+- **Hold to see the original photo:** press and hold to compare.
+- **Save the person only (no background)** writes a PNG of the person, with your turn, tilt, size, position, edges, colours, style and crop, on a see-through background, as `<main-name>_cutout.png`. The editor stays open. It never overwrites a file.
+- **Save** makes the full-size picture and writes it. **Discard** writes nothing. Clicking the action button again with the same photos reopens the editor at once, without finding the person again.
+- **Start new:** appears after Save or Discard. It clears the photo, the background and all changes, so the app is as it was when it opened. Only the output folder is kept.
 
 **Make a collage** (on the start screen) puts 2 to 9 photos together in one picture:
 
 - **Photos:** use **Add photos**, or drop JPEGs on the preview. **Clear** removes them all.
-- **Layout:** each photo count has 3 or 4 layouts, such as equal grids or one big photo with smaller ones.
-- **Free layout** (the last layout chip): each photo shows whole, in its own proportions, scattered with a slight tilt. On the preview, drag a photo to move it anywhere, scroll to resize it, and hold Ctrl (or Shift) while scrolling to rotate it. Clicking a photo brings it to the front. **Reset positions** scatters them again. Spacing doesn't apply; the margin and a top or bottom title still keep photos clear of the edges. Free stays selected when you add photos.
+- **Layout:** each number of photos has 3 or 4 layouts, such as equal grids or one big photo with smaller ones.
+- **Free layout** (the last layout chip): each photo shows whole, in its own proportions, scattered with a slight tilt. On the preview, drag a photo to move it anywhere, scroll to resize it, and hold Ctrl (or Shift) while scrolling to rotate it. Clicking a photo brings it to the front. **Reset positions** scatters them again. Gap between photos doesn't apply; the border and a top or bottom title still keep photos clear of the edges. Free stays selected when you add photos.
 - **On the preview:** drag a photo to choose which part shows in its cell, and scroll to zoom in (up to 4×). Drag a photo onto another cell to swap the two.
-- **Shape:** 1:1, 4:5, 3:2 or 16:9. **Spacing**, **Outer margin** and **Corner rounding** are sliders. **Background** offers preset colours, or **Custom…** to pick any colour.
-- **Title:** optional text in a band at the **Top** or **Bottom**, or **Over photos** with a soft shadow. **Auto** colour picks dark or white text to suit the background, or choose Black, White or Gold.
+- **Picture shape:** 1:1, 4:5, 3:2 or 16:9. **Gap between photos**, **Border** and **Round corners** are sliders. **Background** offers preset colours, or **Custom…** to pick any colour.
+- **Title:** optional text in a band at the **Top** or **Bottom**, or **Over photos** with a soft shadow. **Auto** title colour picks dark or white text to suit the background, or choose Black, White or Gold under More options.
 - **Each photo** gets its own row with a frame shape picker and an optional caption. A photo's shape and caption move with it when you swap cells.
-  - **Frame shape:** Rectangle (it follows **Corner rounding**), Circle, Heart, Hexagon or Star. A shaped photo sits in a centred square in its cell, with the background colour around it; drag and scroll still choose which part shows.
+  - **Frame shape:** Rectangle (it follows **Round corners**), Circle, Heart, Hexagon or Star. A shaped photo sits in a centred square in its cell, with the background colour around it; drag and scroll still choose which part shows.
   - **Caption:** on a rectangle it's white on a soft dark fade at the bottom of the photo. On other shapes it goes under the shape, in dark or white to suit the background.
-- **Font and Text size** apply to the title and captions. The six fonts come with Windows (Segoe UI, Arial Black, Georgia, Palatino, Segoe Print and Segoe Script), so nothing extra is bundled. If one is missing, the app uses Segoe UI or Arial instead. Text that is too long shrinks to fit.
-- **Look, Vignette and Grain** work as in the photo editor, over the whole collage.
-- **Saved size:** the long side is 3000 or 4000 px. The file is saved as `<first-cell-photo>_collage.jpg` at quality 95, and the usual `_1`, `_2`… rule means nothing is ever overwritten. No EXIF is copied, because the picture is made from several photos. The photos themselves are only read.
+- Under **More options**: **Title colour**, **Letter style** and **Text size** (these apply to the title and captions. The six fonts come with Windows (Segoe UI, Arial Black, Georgia, Palatino, Segoe Print and Segoe Script), so nothing extra is bundled. If one is missing, the app uses Segoe UI or Arial instead. Text that is too long shrinks to fit), **Colour style**, **Darker corners** and **Film texture** (as in the photo editor, over the whole collage), and **Picture size**: Normal (3000 pixels on the long side) or Large for print (4000 pixels). The file is saved as `<first-cell-photo>_collage.jpg` at quality 95, and the usual `_1`, `_2`… rule means nothing is ever overwritten. No EXIF is copied, because the picture is made from several photos. The photos themselves are only read.
 
 Nothing touches the disk until you press **Save**.
 
