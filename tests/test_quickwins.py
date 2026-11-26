@@ -126,3 +126,37 @@ def test_more_options_start_closed_and_open_on_click():
     assert w.blend_sliders["shift"][0].parent().isHidden()
     w.close()
     app.processEvents()
+
+
+def test_quick_fixes_set_sliders(jpegs, tiny_model):
+    from PySide6.QtWidgets import QApplication
+    from bgreplacer.app import QUICK_HINT, MainWindow
+    from tests.test_ui_smoke import wait_idle
+
+    main, bg, out = jpegs
+    app = QApplication.instance() or QApplication([])
+    w = MainWindow()
+    w.show()
+    w.models_dir = tiny_model
+    w.main_card.accept_path(str(main))
+    w.out_card.accept_path(str(out))
+    w.start()
+    wait_idle(app, w)
+    w.natural_look()
+    e = w.edit
+    assert (e.feather, e.wrap, e.match) == (20, 25, 35)
+    assert w.blend_sliders["feather"][0].value() == 20 and w.quick_hint.text() != QUICK_HINT
+    w.portrait_blur()                                  # own background: blur by distance
+    assert (w.edit.blur, w.edit.depth, w.edit.focus_dist) == (15, 70, -1)
+    assert w.blend_sliders["depth"][0].value() == 70
+    w.reset_all()
+    assert w.edit == type(w.edit)() and w.quick_hint.text() == QUICK_HINT
+    w.discard()
+
+    w.bg_card.accept_path(str(bg))                     # new background: no depth
+    w.start()
+    wait_idle(app, w)
+    w.portrait_blur()
+    assert (w.edit.blur, w.edit.depth) == (55, 0)
+    w.discard()
+    w.close()

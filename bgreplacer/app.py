@@ -1006,6 +1006,7 @@ FX_CHIPS = {   # tab -> (Edit field, section label, after which slider, options,
                                         ("golden", "Golden"), ("film", "Film"), ("bw", "B&&W")], 3),
 }
 SIGNED = {"shift", "shadow_dir"}
+QUICK_HINT = "One click sets good values. You can change them after."
 ASPECTS = [("Free", None), ("Original", "orig"), ("1:1", 1.0), ("4:5", 0.8),
            ("3:2", 1.5), ("16:9", 16 / 9)]
 
@@ -1185,10 +1186,25 @@ class MainWindow(QWidget):
         self.tool_group.buttonClicked.connect(lambda b: self.set_tool(b.property("tool")))
 
         # adjust options
-        adjust = QWidget()
+        adjust = QWidget(objectName="page")
         al = QVBoxLayout(adjust)
-        al.setContentsMargins(0, 0, 0, 0)
+        al.setContentsMargins(0, 0, 8, 0)
         al.setSpacing(8)
+        al.addWidget(section("QUICK FIXES"))
+        quick = QHBoxLayout()
+        natural = tool_button("Natural look", "sparkle", a)
+        natural.setToolTip("Soft edges, a little edge light and matched light, so the person "
+                           "looks like they belong in the picture.")
+        natural.clicked.connect(self.natural_look)
+        portrait = tool_button("Portrait blur", "eye", a)
+        portrait.setToolTip("Blurs the background like a camera with a big lens.")
+        portrait.clicked.connect(self.portrait_blur)
+        quick.addWidget(natural)
+        quick.addWidget(portrait)
+        al.addLayout(quick)
+        self.quick_hint = QLabel(QUICK_HINT, objectName="hint", wordWrap=True)
+        al.addWidget(self.quick_hint)
+        al.addSpacing(6)
         al.addWidget(section("TURN THE WHOLE PHOTO"))
         rot = QHBoxLayout()
         rl, rr = tool_button("Left", "rot_left", a), tool_button("Right", "rot_right", a)
@@ -1413,12 +1429,15 @@ class MainWindow(QWidget):
         QShortcut(QKeySequence.Undo, self, activated=self.undo_stroke)
 
         self.tool_pages = QStackedWidget()
-        colors_area = QScrollArea()                 # taller than the panel on small windows
-        colors_area.setWidget(colors)
-        colors_area.setWidgetResizable(True)
-        colors_area.setFrameShape(QFrame.NoFrame)
-        colors_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        for w in (adjust, brush, colors_area, *fx_pages, crop):
+        def scrolled(page: QWidget) -> QScrollArea:    # taller than the panel on small windows
+            area = QScrollArea()
+            area.setWidget(page)
+            area.setWidgetResizable(True)
+            area.setFrameShape(QFrame.NoFrame)
+            area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            return area
+
+        for w in (scrolled(adjust), brush, scrolled(colors), *fx_pages, crop):
             self.tool_pages.addWidget(w)
 
         self.compare_btn = tool_button("Hold to see the original photo", "eye", a)
@@ -1824,6 +1843,7 @@ class MainWindow(QWidget):
         self.sync_fill()
         self.view.set_busy(False)
         self.animate_bar(100)
+        self.quick_hint.setText(QUICK_HINT)
         self.pages.setCurrentIndex(1)
         self.set_tool("adjust")
         self.set_status("Adjust if you like, then Save. Nothing is saved yet.")
@@ -1934,11 +1954,27 @@ class MainWindow(QWidget):
     def on_crop(self, rect: tuple):
         self.set_edit(**{("src_crop" if self.tool == "src" else "out_crop"): tuple(rect)})
 
+    def natural_look(self):
+        """Quick fix: settings that help the person blend into the background."""
+        self.set_edit(feather=20, wrap=25, match=35)
+        self.sync_blend_sliders()
+        self.quick_hint.setText("Natural look is on. Change it in the Edges and Style tabs.")
+
+    def portrait_blur(self):
+        """Quick fix: camera-style background blur; by distance when possible."""
+        if self.prep.depth is not None and self.edit.fill == "none":
+            self.set_edit(blur=15, depth=70, focus_dist=-1)
+        else:
+            self.set_edit(blur=55)
+        self.sync_blend_sliders()
+        self.quick_hint.setText("Portrait blur is on. Change it in the Blur tab.")
+
     def center_subject(self):
         self.set_edit(offset=self.prep.centering_offset(self.edit))
 
     def reset_all(self):
         self.edit = pipeline.Edit()
+        self.quick_hint.setText(QUICK_HINT)
         for slider, v in ((self.tilt, 0), (self.size, 100)):
             slider.blockSignals(True)
             slider.setValue(v)
