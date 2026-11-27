@@ -37,6 +37,11 @@ def test_window_flow(jpegs, tiny_model):
     wait_idle(app, w)
     assert w.editing and w.pages.currentIndex() == 1
     assert list(out.iterdir()) == []                  # nothing written yet
+    # good start: a new background opens with the natural look on
+    start = w.edit
+    assert (start.feather, start.wrap, start.match) == (20, 25, 35)
+    assert w.blend_sliders["feather"][0].value() == 20
+    w.reset_all()                                     # the rest of this test starts from zero
 
     # edit: rotate, tilt, resize, move, crop result 1:1
     w.rotate(1)
@@ -71,7 +76,7 @@ def test_window_flow(jpegs, tiny_model):
     assert w.next_btn.isVisibleTo(w)                  # "Start new" offered
 
     w.start()                                         # reuses the cut-out, no re-run
-    assert w.editing and w.edit == pipeline.Edit()
+    assert w.editing and w.edit == start              # a fresh good start, not old edits
     w.rotate(1)
     w.set_tool("out")
     w.set_aspect("1:1")
@@ -225,7 +230,7 @@ def test_start_new_resets_everything_but_the_output_folder(jpegs, tiny_model):
     assert w.out_card.path == str(out)
     w.start()
     wait_idle(app, w)
-    assert w.edit == pipeline.Edit() and w.prep.keep_bg and w.fine_model is not None
+    assert w.edit == w.good_start(w.prep)[0] and w.prep.keep_bg and w.fine_model is not None
     w.discard()
     w.close()
     app.processEvents()

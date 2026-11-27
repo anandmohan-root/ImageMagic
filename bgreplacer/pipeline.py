@@ -437,6 +437,28 @@ def tone(img, adj: tuple) -> np.ndarray:
     return (np.clip(x, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
 
 
+def auto_tone(img, alpha: np.ndarray | None = None) -> tuple[int, int, int]:
+    """Gentle (brightness, contrast, saturation) for tone() that fix dull or
+    badly lit photos: measured on the person (alpha > 0.5) or the whole image.
+    Small on purpose; a well-lit photo gets (0, 0, 0) or close to it."""
+    x = np.asarray(img, np.float32) / 255.0
+    if alpha is not None and (alpha > 0.5).sum() > 100:
+        x = x[alpha > 0.5]
+    x = x.reshape(-1, 3)
+    lum = x @ np.array([0.299, 0.587, 0.114], np.float32)
+    lo, mid, hi = np.percentile(lum, (2, 50, 98))
+    # only clearly dark or bright photos change, and only part of the way
+    mid = max(float(mid), 1e-3)                    # an all-black photo
+    factor = 0.38 / mid if mid < 0.33 else 0.62 / mid if mid > 0.67 else 1.0
+    factor = float(np.clip(factor, 0.88, 1.15))           # brightness -20 .. +25
+    b = round((factor - 1.0) / 0.6 * 100)
+    spread = (hi - lo) * factor
+    c = round(float(np.clip((0.7 / max(spread, 1e-3) - 1.0) * 100, 0, 20))) if spread < 0.5 else 0
+    chroma = float((x.max(axis=1) - x.min(axis=1)).mean())
+    s = 15 if chroma < 0.08 else 8 if chroma < 0.15 else 0
+    return b, c, s
+
+
 def unmix_edges(img: Image.Image, alpha: np.ndarray, size: int | None = None) -> np.ndarray:
     """Open the gaps between hair strands.
 

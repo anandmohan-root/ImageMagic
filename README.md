@@ -6,6 +6,8 @@ ImageMagic is an offline Windows photo editor (the project folder and code are s
 - **Output folder:** once you choose a folder, it stays the default for every photo until you close the app. Until then, it follows each photo's own folder.
 - **One cut-out, tuned for hair.** Every photo gets the same three-step cut-out: a general model finds the subject, a matting model then looks only at the subject's bounding box and adds soft hair edges, and a colour step opens the gaps between hair strands so the new background shows through them. There is no quality switch to choose.
 
+**The editor opens with a good start**, so the first view already looks good without touching anything. With a new background, **Natural look** is switched on and the person's light and colour get a gentle automatic fix. With the photo's own background, the same gentle fix goes on the whole photo. The fix only changes photos that are clearly too dark, too bright, flat or grey; a well-lit photo is left alone. Everything goes onto the normal sliders, a line on the Adjust tab says what was done, and **Reset all** goes back to zero.
+
 Editor tools. Each tab shows the one or two controls most people need first; the rest are under **More options**, which is closed until you click it. All names use plain words:
 
 - **Adjust** starts with **Quick fixes**, two buttons that set good values in one click. You can change them after.

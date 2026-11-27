@@ -160,3 +160,23 @@ def test_quick_fixes_set_sliders(jpegs, tiny_model):
     assert (w.edit.blur, w.edit.depth) == (55, 0)
     w.discard()
     w.close()
+
+
+def test_auto_tone_is_gentle():
+    yy, xx = np.mgrid[0:80, 0:80]
+    good = np.dstack([xx * 255 // 79, yy * 255 // 79, np.full_like(xx, 128)]).astype(np.uint8)
+    assert P.auto_tone(good) == (0, 0, 0)
+    dark = (good * 0.4).astype(np.uint8)
+    b, c, s = P.auto_tone(dark)
+    assert 10 <= b <= 25                                              # brighter, but gently
+    grey = np.full((80, 80, 3), 120, np.uint8)
+    grey[:40] = 140                                                   # dull, no colour
+    b, c, s = P.auto_tone(grey)
+    assert c > 0 and s == 15
+    bright = np.full((80, 80, 3), 250, np.uint8)
+    assert P.auto_tone(bright)[0] == -20                              # the strongest step down
+    alpha = np.zeros((80, 80), np.float32)
+    alpha[40:] = 1.0
+    half = good.copy()
+    half[:40] = 0                                                     # dark outside the person
+    assert P.auto_tone(half, alpha) == P.auto_tone(good[40:])        # measured on the person only

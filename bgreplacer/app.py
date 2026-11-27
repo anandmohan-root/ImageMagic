@@ -1917,7 +1917,7 @@ class MainWindow(QWidget):
             self.brush_group.buttons()[0].click()
         self.pending = None
         self.editing = True
-        self.edit = pipeline.Edit()
+        self.edit, start_hint = self.good_start(prep)
         self.aspect = None
         for slider, v in ((self.tilt, 0), (self.size, 100)):
             slider.blockSignals(True)
@@ -1930,10 +1930,26 @@ class MainWindow(QWidget):
         self.sync_fill()
         self.view.set_busy(False)
         self.animate_bar(100)
-        self.quick_hint.setText(QUICK_HINT)
+        self.quick_hint.setText(start_hint)
         self.pages.setCurrentIndex(1)
         self.set_tool("adjust")
         self.set_status("Adjust if you like, then Save. Nothing is saved yet.")
+
+    def good_start(self, prep) -> tuple:
+        """Settings the editor opens with, so the first view already looks good,
+        and the line that says what was done. Reset all goes back to zero."""
+        pv = self.pv
+        if prep.keep_bg:                       # own background: fix the whole photo alike
+            t = pipeline.auto_tone(pv.main)
+            if t == (0, 0, 0):
+                return pipeline.Edit(), QUICK_HINT
+            return (pipeline.Edit(subj_tone=t, bg_tone=t),
+                    "We fixed the light and colour of the photo. Change anything you like, "
+                    "or press Reset all to undo it.")
+        t = pipeline.auto_tone(pv.main, pv.alpha)
+        return (pipeline.Edit(feather=20, wrap=25, match=35, subj_tone=t),
+                "We gave the person a natural look and fixed their light, so they fit the "
+                "new background. Change anything you like, or press Reset all to undo it.")
 
     def set_tool(self, tool: str):
         """tool: adjust / colors / blend, or crop (last crop target), src or out."""
