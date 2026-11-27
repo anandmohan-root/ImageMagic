@@ -35,6 +35,14 @@ Editor tools. Each tab shows the one or two controls most people need first; the
 - **Save** makes the full-size picture and writes it. **Discard** writes nothing. Clicking the action button again with the same photos reopens the editor at once, without finding the person again.
 - **Start new:** appears after Save or Discard. It clears the photo, the background and all changes, so the app is as it was when it opened. Only the output folder is kept.
 
+**Passport photo** (on the start screen) makes a passport or ID photo from the main photo:
+
+- Choose **India 35×45 mm** (passport in India) or **2×2 inch** (Indian missions abroad, US passport and visa). Both allow a head of 25 to 35 mm, from the chin to the top of the head.
+- The app cuts the person out, finds the face with a small face model (YuNet), and puts the head at the right size and height on a plain white background, with a gentle light fix. If it finds no face, it places the person by a guess and asks you to adjust.
+- Guide lines on the preview show where the top of the head goes (red) and the range for the chin (blue). Drag to move the person, and scroll or use **Head size** to change the size. **Place it again** goes back to the automatic placement.
+- **Save** writes `<main-name>_passport.jpg` at 300 dots per inch, so it prints at the right size. It never overwrites a file. The guide lines are not in the saved photo.
+- Rules differ between offices and change over time; check the rules of the office you apply to before printing.
+
 **Make a collage** (on the start screen) puts 2 to 9 photos together in one picture:
 
 - **Photos:** use **Add photos**, or drop JPEGs on the preview. **Clear** removes them all.
@@ -100,7 +108,7 @@ Download the models. This is the only step that uses the network, about 2.3 GB:
 .venv\Scripts\python scripts\fetch_models.py
 ```
 
-This puts five models in `models\` and writes their checksums to `models\SHA256SUMS.txt`: `BiRefNet-general-epoch_244.onnx` (MIT), `isnet-general-use.onnx` (Apache-2.0), `BiRefNet-matting-epoch_100.onnx` (MIT repository; for fine hair edges) `depth-anything-v2-small.onnx` (Apache-2.0; optional, for Blur by distance) and `lama_fp32.onnx` (Apache-2.0; optional, for Remove object). Without the matting model the cut-out skips its fine-hair step, without the depth model Blur by distance is disabled, and without the LaMa model Remove object is greyed out. See [models/MODEL_LICENSES.txt](models/MODEL_LICENSES.txt).
+This puts six models in `models\` and writes their checksums to `models\SHA256SUMS.txt`: `BiRefNet-general-epoch_244.onnx` (MIT), `isnet-general-use.onnx` (Apache-2.0), `BiRefNet-matting-epoch_100.onnx` (MIT repository; for fine hair edges) `depth-anything-v2-small.onnx` (Apache-2.0; optional, for Blur by distance) `lama_fp32.onnx` (Apache-2.0; optional, for Remove object) and `face_detection_yunet_2023mar.onnx` (MIT, 230 KB; optional, finds the face for Passport photo). Without the matting model the cut-out skips its fine-hair step, without the depth model Blur by distance is disabled, without the LaMa model Remove object is greyed out, and without the face model Passport photo places the person by a guess. See [models/MODEL_LICENSES.txt](models/MODEL_LICENSES.txt).
 
 ## Run
 

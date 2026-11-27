@@ -11,6 +11,7 @@ Licences: BiRefNet (general and matting) - MIT (github.com/ZhengPeng7/BiRefNet)
           Depth Anything V2 Small - Apache-2.0 (github.com/DepthAnything/Depth-Anything-V2)
           LaMa (big-lama, ONNX export) - Apache-2.0 (github.com/advimman/lama,
           huggingface.co/Carve/LaMa-ONNX)
+          YuNet face detection - MIT (OpenCV Zoo, huggingface.co/opencv/face_detection_yunet)
 """
 import hashlib
 import sys
@@ -31,6 +32,9 @@ MODELS = {
     # optional: remove objects (LaMa inpainting, Apache-2.0)
     "lama_fp32.onnx":
         "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
+    # optional: finds the face for passport photos (YuNet, MIT, OpenCV Zoo)
+    "face_detection_yunet_2023mar.onnx":
+        "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
 }
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / "models"

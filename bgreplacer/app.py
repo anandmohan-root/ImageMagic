@@ -7,6 +7,7 @@ from dataclasses import replace
 from math import hypot
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image, ImageOps
 from PySide6.QtCore import (QByteArray, QEasingCurve, QObject, QPointF, QPropertyAnimation,
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QColorDialog, QComboB
                                QSlider,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from . import collage, pipeline
+from . import collage, passport, pipeline
 
 APP_NAME = "ImageMagic"
 START_TEXT = "Pick a photo to start. A new background is optional."
@@ -1099,6 +1100,10 @@ class MainWindow(QWidget):
         self.fine_model = None            # matting model for fine hair, loaded on first use
         self.depth_model = None           # loaded on first use
         self.inpainter = None             # object removal model, loaded on first use
+        self.face_finder = None           # passport photos: face model, loaded on first use
+        self.pp = None                    # passport: (Prepared, Head, toned person) or None
+        self.pp_zoom, self.pp_shift = 1.0, (0.0, 0.0)
+        self.pp_spec = "india"
         self.pending = None               # (radius, points) of a removal being painted
         self.models_dir = None            # None = the app's own models folder
         self.cache = (None, None)         # (inputs key, Prepared) - skip re-cutting
@@ -1135,6 +1140,7 @@ class MainWindow(QWidget):
         self.pages.addWidget(self._setup_page())
         self.pages.addWidget(self._edit_page())
         self.pages.addWidget(self._collage_page())
+        self.pages.addWidget(self._passport_page())
 
         self.bar = QProgressBar(textVisible=False)
         self.bar.setRange(0, 1000)
@@ -1180,6 +1186,10 @@ class MainWindow(QWidget):
         self.views = QStackedWidget()
         self.views.addWidget(self.view)
         self.views.addWidget(self.collage_view)
+        self.pp_view = Canvas(c)
+        self.pp_view.moved.connect(self.on_pp_moved)
+        self.pp_view.wheeled.connect(self.on_pp_wheel)
+        self.views.addWidget(self.pp_view)
 
         root = QHBoxLayout(self)
         root.setContentsMargins(28, 28, 28, 28)
@@ -1222,6 +1232,10 @@ class MainWindow(QWidget):
         self.collage_btn.setToolTip("Put 2 to 9 photos together in one picture.")
         self.collage_btn.clicked.connect(self.enter_collage)
         lay.addWidget(self.collage_btn)
+        self.passport_btn = tool_button("Passport photo", "photo", self.c["accent"])
+        self.passport_btn.setToolTip("Make a passport or ID photo from the main photo.")
+        self.passport_btn.clicked.connect(self.enter_passport)
+        lay.addWidget(self.passport_btn)
         self.next_btn = tool_button("Start new", "reset", self.c["accent"])
         self.next_btn.setToolTip("Clear the photo, background and settings and start again. "
                                  "The output folder stays.")
@@ -1716,6 +1730,64 @@ class MainWindow(QWidget):
         self.collage_page = area
         return outer
 
+    def _passport_page(self) -> QWidget:
+        c, a = self.c, self.c["accent"]
+        page = QWidget(objectName="page")
+        pl = QVBoxLayout(page)
+        pl.setContentsMargins(0, 0, 8, 0)
+        pl.setSpacing(8)
+        pl.addWidget(section("PASSPORT PHOTO"))
+        self.pp_note = QLabel(objectName="hint", wordWrap=True)
+        pl.addWidget(self.pp_note)
+        pl.addSpacing(6)
+        pl.addWidget(section("PHOTO SIZE"))
+        self.pp_size_group = self._chips(
+            pl, [(spec.label, key, None) for key, spec in passport.SPECS.items()], 1,
+            self.set_pp_spec, self.pp_spec)
+        pl.addSpacing(6)
+        self.pp_head, self.pp_head_val = self._slider(pl, "HEAD SIZE", 80, 120, 100,
+                                                      self.on_pp_head)
+        pl.addWidget(QLabel("Drag the person on the photo to move them; scroll to make the "
+                            "head bigger or smaller. The top of the head goes on the top "
+                            "line, and the chin between the two lower lines.",
+                            objectName="hint", wordWrap=True))
+        again = tool_button("Place it again", "target", a)
+        again.clicked.connect(self.reset_pp)
+        pl.addWidget(again)
+        pl.addWidget(QLabel("Check the rules of the office you apply to before printing. "
+                            "The photo is saved at 300 dots per inch, so it prints at the "
+                            "right size.", objectName="hint", wordWrap=True))
+        pl.addStretch()
+        area = QScrollArea()
+        area.setWidget(page)
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+        close = QPushButton("  Close", objectName="secondary")
+        close.setIcon(icon("trash", c["danger"], 18))
+        close.setIconSize(QSize(18, 18))
+        close.setCursor(Qt.PointingHandCursor)
+        close.clicked.connect(self.close_passport)
+        self.pp_save = QPushButton("  Save", objectName="primary")
+        self.pp_save.setIcon(icon("drop", "#FFFFFF", 20))
+        self.pp_save.setIconSize(QSize(20, 20))
+        self.pp_save.setCursor(Qt.PointingHandCursor)
+        self.pp_save.clicked.connect(self.save_passport)
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 14, 0)
+        actions.setSpacing(10)
+        actions.addWidget(close, 1)
+        actions.addWidget(self.pp_save, 1)
+        outer = QWidget()
+        lay = QVBoxLayout(outer)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(18)
+        lay.addWidget(area, 1)
+        lay.addLayout(actions)
+        self.pp_page = area
+        return outer
+
     def _slider(self, lay, label, lo, hi, val, slot):
         head = QHBoxLayout()
         head.addWidget(section(label))
@@ -1773,6 +1845,9 @@ class MainWindow(QWidget):
                                  if self.out_card.path else "Choose a folder to save to.")
         for slider, label in self.collage_sliders.values():
             label.setText(str(slider.value()))
+        self.pp_head_val.setText(f"{self.pp_head.value()}%")
+        self.pp_save.setEnabled(self.pp is not None and bool(self.out_card.path) and not busy)
+        self.pp_page.setEnabled(not busy)
         free = self.collage.layout == collage.FREE
         self.free_hint.setVisible(free)
         self.free_reset.setVisible(free)
@@ -1873,13 +1948,23 @@ class MainWindow(QWidget):
         if not self.ready() or self.busy():
             return
         main, bg = self.main_card.path, (self.bg_card.path or None)
-        key = (main, Path(main).stat().st_mtime_ns, bg,
-               Path(bg).stat().st_mtime_ns if bg else None)
-        if self.cache[0] == key:
+        if self.cache[0] == self.cut_key(main, bg):
             self.enter_edit(self.cache[1])
             return
+        self.run_job(self.cut_out_job(main, bg), self.enter_edit, "Starting…")
+
+    @staticmethod
+    def cut_key(main: str, bg: str | None) -> tuple:
+        return (main, Path(main).stat().st_mtime_ns, bg,
+                Path(bg).stat().st_mtime_ns if bg else None)
+
+    def cut_out_job(self, main: str, bg: str | None):
+        """Background job: cut out the person (or reuse the last cut-out) -> Prepared."""
+        key = self.cut_key(main, bg)
 
         def job(progress):
+            if self.cache[0] == key:
+                return self.cache[1]
             if self.segmenter is None:
                 progress(2, "Loading model (first run only)…")
                 self.segmenter = pipeline.Segmenter.load_default(self.models_dir)
@@ -1901,7 +1986,7 @@ class MainWindow(QWidget):
             self.cache = (key, prep)
             return prep
 
-        self.run_job(job, self.enter_edit, "Starting…")
+        return job
 
     # ---------------------------------------------------------- editor
     def enter_edit(self, prep):
@@ -2297,6 +2382,118 @@ class MainWindow(QWidget):
     def show_in_folder(self):
         if self.last_output:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(self.last_output).parent)))
+
+    # ---------------------------------------------------------- passport
+    def enter_passport(self):
+        """Passport photo from the main photo: cut out, find the face, place it."""
+        if self.busy():
+            return
+        if not self.main_card.path:
+            self.main_card.open_picker()
+            if not self.main_card.path:
+                return
+        main = self.main_card.path
+        cut = self.cut_out_job(main, None)
+
+        def job(progress):
+            prep = cut(progress)
+            found = passport.FaceFinder.find(self.models_dir)
+            if found and self.face_finder is None:
+                progress(97, "Loading model (face finder)…")
+                self.face_finder = passport.FaceFinder(found)
+            faces = self.face_finder.faces(np.asarray(prep.main)) if found else []
+            head = passport.find_head(prep.alpha, faces)
+            person = Image.fromarray(pipeline.tone(prep.fg, pipeline.auto_tone(prep.fg,
+                                                                              prep.alpha)))
+            return prep, head, person
+
+        self.reveal.hide()
+        self.next_btn.hide()
+        self.pages.setCurrentIndex(3)
+        self.views.setCurrentIndex(2)
+        self.run_job(job, self.on_pp_ready, "Starting…")
+
+    def on_pp_ready(self, result):
+        self.pp = result
+        self.pp_view.set_busy(False)
+        self.animate_bar(100)
+        self.pp_note.setText(
+            "The face was found and placed for you. Check it, then Save." if result[1].found
+            else "No face was found, so the person was placed by a guess. Please drag and "
+                 "scroll until the head fits the lines.")
+        self.reset_pp()
+
+    def set_pp_spec(self, key: str):
+        self.pp_spec = key
+        self.show_pp()
+
+    def reset_pp(self):
+        self.pp_zoom, self.pp_shift = 1.0, (0.0, 0.0)
+        self.pp_head.blockSignals(True)
+        self.pp_head.setValue(100)
+        self.pp_head.blockSignals(False)
+        self.show_pp()
+
+    def on_pp_head(self, v: int):
+        self.pp_zoom = v / 100
+        self.show_pp()
+
+    def on_pp_wheel(self, steps: float):
+        self.pp_head.setValue(round(min(1.2, max(0.8, self.pp_zoom * 1.03 ** steps)) * 100))
+
+    def on_pp_moved(self, fx: float, fy: float):
+        self.pp_shift = (self.pp_shift[0] + fx, self.pp_shift[1] + fy)
+        self.show_pp()
+
+    def show_pp(self):
+        if self.pp is None:
+            self.refresh()
+            return
+        prep, head, person = self.pp
+        spec = passport.SPECS[self.pp_spec]
+        scale = 1200 / passport.px(max(spec.w_mm, spec.h_mm))     # preview: about 1200 px
+        img = np.array(passport.render(person, prep.alpha, head, spec, self.pp_zoom,
+                                       self.pp_shift, scale))
+        for i, y in enumerate(passport.guides(spec, img.shape)):  # dashed guide lines
+            for x in range(0, img.shape[1], 24):
+                cv2.line(img, (x, y), (x + 12, y), (0, 150, 255) if i else (255, 80, 80), 2)
+        self.pp_view.set_image(pil_to_pixmap(Image.fromarray(img)), "move")
+        self.set_status(f"{spec.label}: {passport.px(spec.w_mm)} × {passport.px(spec.h_mm)} "
+                        "pixels at 300 dots per inch. Nothing is saved until you press Save.")
+        self.refresh()
+
+    def save_passport(self):
+        if self.busy() or self.pp is None or not self.out_card.path:
+            return
+        prep, head, person = self.pp
+        spec, zoom, shift = passport.SPECS[self.pp_spec], self.pp_zoom, self.pp_shift
+        main, out_dir = self.main_card.path, self.out_card.path
+
+        def job(progress):
+            progress(40, "Saving")
+            img = passport.render(person, prep.alpha, head, spec, zoom, shift)
+            return str(pipeline._save_new(img, main, out_dir, "_passport", ".jpg", "JPEG",
+                                          quality=95, dpi=(passport.DPI, passport.DPI)))
+
+        self.run_job(job, self.on_pp_saved, "Saving…")
+
+    def on_pp_saved(self, out: str):
+        self.last_output = out
+        self.pp_view.set_busy(False)
+        self.animate_bar(100)
+        self.set_status(f"✓  Saved as {Path(out).name}", "ok")
+        self.reveal.show()
+
+    def close_passport(self):
+        if self.busy():
+            return
+        self.pp = None
+        self.pp_view.set_before(None)              # empty preview
+        self.pages.setCurrentIndex(0)
+        self.views.setCurrentIndex(0)
+        self.bar.setValue(0)
+        self.set_status(self.ready_text() if self.ready() else START_TEXT)
+        self.refresh()
 
     # ---------------------------------------------------------- collage
     def enter_collage(self):

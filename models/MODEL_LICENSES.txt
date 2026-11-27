@@ -34,4 +34,9 @@ lama_fp32.onnx  (optional: Remove object)
   Input:   image 1x3x512x512 in 0..1, mask 1x1x512x512 (1 = fill)
   Output:  1x3x512x512 in 0..255
 
+face_detection_yunet_2023mar.onnx  (optional: Passport photo, finds the face)
+  Source:  https://huggingface.co/opencv/face_detection_yunet  (OpenCV Zoo, about 230 KB)
+  Licence: MIT (all files in the OpenCV Zoo face_detection_yunet folder)
+  Input:   1x3x640x640 (BGR); run through OpenCV's FaceDetectorYN
+
 SHA256 checksums of the downloaded files are in SHA256SUMS.txt.
